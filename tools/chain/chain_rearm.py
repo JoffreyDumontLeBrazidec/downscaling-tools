@@ -11,6 +11,7 @@ Per chain root (a folder with CHAIN.json):
     STOPPED   CHAIN.stop exists                               -> nothing
     DONE      last.ckpt step >= the last end_step in CHAIN.log -> nothing
     LIVE      a pending or running job of the user runs the chain's command -> nothing
+    OLD       CHAIN.log untouched for more than --active-days (default 7): an abandoned chain or smoke -> nothing
     REARM     none of the above                               -> apply: sbatch the chain's own job file once
               (no dependency; chain_next queues the rest; never a fresh start: chain_resolve decides on disk)
     UNKNOWN   no way to know the job file                      -> listed for a person
@@ -26,6 +27,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -147,9 +149,13 @@ def user_jobs():
     return jobs
 
 
-def classify(root, jobs):
+def classify(root, jobs, active_days=7.0):
     if os.path.exists(os.path.join(root, cs.STOP)):
         return "STOPPED", "", None
+    log = os.path.join(root, cs.LOG)
+    age_d = (time.time() - os.path.getmtime(log)) / 86400.0 if os.path.isfile(log) else None
+    if age_d is None or age_d > active_days:
+        return "OLD", "CHAIN.log untouched for {} days".format("?" if age_d is None else int(age_d)), None
     m = cs._read_manifest(root)
     step = None
     run_id = m.get("run_id")
@@ -184,6 +190,8 @@ def main(argv=None):
     p.add_argument("mode", choices=("scan", "apply"))
     p.add_argument("--search", action="append", default=[], help="folder to search for CHAIN.json (repeatable)")
     p.add_argument("--root", action="append", default=[], help="a chain root (repeatable)")
+    p.add_argument("--active-days", type=float, default=7.0,
+                   help="chains whose CHAIN.log is older are OLD (abandoned), never rearmed (default 7)")
     p.add_argument("--nice-others", type=int, default=0, help="apply: nice for pending jobs that are not chains")
     a = p.parse_args(argv)
     roots = find_roots([os.path.abspath(s) for s in a.search], a.root)
@@ -192,7 +200,7 @@ def main(argv=None):
     rows = []
     for r in roots:
         try:
-            state, info, jc = classify(r, jobs)
+            state, info, jc = classify(r, jobs, a.active_days)
         except Exception as e:
             state, info, jc = "UNKNOWN", "error {!r}".format(e), None
         if jc:

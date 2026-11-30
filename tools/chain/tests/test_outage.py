@@ -153,3 +153,17 @@ def test_unrecorded_run_id_and_sandbox_mlflow_layout(tmp_path):
     met.write_bytes(b"1 0.1 1\n\x00\x00")
     chain_preflight.main(["repair", "--root", str(root)])
     assert met.read_bytes() == b"1 0.1 1\n"
+
+
+def test_old_abandoned_chain_not_rearmed(tmp_path, slurm):
+    root = tmp_path / "chain"
+    chain_state.main(["init", "--root", str(root)])
+    _submit(slurm, root, 3000)
+    _drain(slurm, max_jobs=1, partial=True)
+    for jid, d in _jobs(slurm).items():
+        if d["state"] == "PENDING":
+            (slurm / "jobs" / str(jid)).unlink()
+    old = 1_000_000_000
+    os.utime(root / "CHAIN.log", (old, old))
+    assert _rearm(slurm, "apply", root).startswith("OLD")
+    assert all(d["state"] != "PENDING" for d in _jobs(slurm).values())
