@@ -254,3 +254,20 @@ chain_record      "$CKPT_ROOT"
 No `CHAIN.reads`: both calls do nothing. A segment killed at its time limit skips the last pass; the next segment's
 first pass takes the export. `chain_reads.py status --root <root>` lists each step (waiting, submitted, recorded)
 and the VERDICT lines. Tests: `tests/test_reads.py`. Real-Slurm smoke: `smoke/reads_smoke.sh` (CPU only).
+
+## Inline read: SCREEN-TC in the training allocation (`chain_reads.py` "inline", 30 Nov 2026)
+
+Design and review: docs `epics/misc/20261130_decision_rate.md` s10, `epics/misc/support/20261130_decision_rate/G_inline_screen_design.md`.
+An `"inline"` block in CHAIN.reads (keys in the chain_reads.py docstring) runs a registered step's read on the job's own
+GPUs instead of queued jobs: the background pass stops training (SIGTERM to the pid given by `chain_reads_train_pid`)
+only when the export and `last.ckpt` >= S are complete zips, no `*.ckpt` in the run folder is younger than `quiet_s`,
+and at least `budget_s` of wall is left (scontrol EndTime). The body loop (chain_segment.sh "Inline read") then runs
+`chain_reads_inline` and relaunches training from last.ckpt. Short wall: the next segment runs the screen before its
+first srun. Failure or timeout: `NO FLAG ...` line and the ordinary stages as fallback. Every line carries export_t,
+pause_t, flag_t, inline_s and gpu_h. Refused (ordinary stages) on overlap and pool chains. Screen command for the
+36 to 9 km lane: `kits/20261116-extremes-set/jupiter/xset_inline_screen.sh` (Jupiter only in v1); acceptance against the
+standard kit: `xset_inline_accept.py`; smoke: `smoke/inline_smoke_jupiter.sh`. Tests: `tests/test_inline.py`.
+`timeout_s + restart_margin_s <= budget_s` is enforced. A failed SIGTERM leaves no pause file (the step goes back to
+pending), so a later real crash is never relaunched by the loop. SCOPE: the toy-trainer smoke licenses use at a chain's
+FINAL export only; mid-chain use needs a second smoke with the real trainer (GPU memory freed, MLflow re-attached, step
+continuity, one writer), on the owner's word, before any paper chain.
