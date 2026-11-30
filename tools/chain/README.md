@@ -204,12 +204,14 @@ python3 smoke_qos.py check-job smoke.sbatch --cluster ag    # lint a smoke file'
 python3 smoke_qos.py limits                                 # the table and where each number comes from
 ```
 
+Limits read with `sacctmgr show qos` on 30 Nov 2026:
+
 | Cluster | Debug QOS | Wall | Nodes | Jobs at a time |
 |---|---|---|---|---|
-| AG | `dg` | 60 min | 2 | 1 running per account |
-| AC | `dg` | 60 min | 1 | 1 running, 4 submitted |
-| Leonardo | `boost_usr_prod` + `boost_qos_dbg` | 30 min | 2 | - |
-| MN5 | `acc_debug` | 2 h | 2 | 1 submitted per user |
+| AG | `dg` | 1 h | 2 | 1 running + 4 submitted per account (ecaifs, ecrdmomu) |
+| AC | `dg` | 1 h | 2 | 1 running + 4 submitted per account |
+| Leonardo | `boost_usr_prod` + `boost_qos_dbg` | 30 min | 8 (32 GPUs per user) | 2 running + 4 submitted per user |
+| MN5 | `acc_debug` | 2 h | 8 | 1 per user, queued and running together |
 | Jupiter | none known | - | - | - |
 
 A smoke that does not fit (longer, wider, or a wave of arms on MN5 where only one debug job may be queued): cut it to

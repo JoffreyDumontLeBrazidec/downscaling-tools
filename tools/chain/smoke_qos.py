@@ -39,28 +39,29 @@ DEBUG = {
         "args": ["--qos=dg"],
         "qos": "dg", "partition": None,
         "max_wall_min": 60, "max_nodes": 2, "max_running": 1,
-        "source": "AG sacct 15 Sep-30 Nov: 135 dg GPU jobs, limits up to 60 min, up to 2 nodes; one running dg job "
-                  "per account (chain README)",
+        "source": "AG sacctmgr 30 Nov: dg (partition gpu_debug) MaxWall 1 h, 2 nodes per job, priority 800 (ng 500); "
+                  "1 running + 4 submitted per account (ecaifs, ecrdmomu)",
     },
     "ac": {
         "args": ["--qos=dg"],
         "qos": "dg", "partition": None,
-        "max_wall_min": 60, "max_nodes": 1, "max_running": 1,
-        "source": "AC sacct: dg jobs with 60 min limits ran (max 34 min used), all 1 node; assoc dg MaxJobs 1, "
-                  "MaxSubmit 4",
+        "max_wall_min": 60, "max_nodes": 2, "max_running": 1,
+        "source": "AC sacctmgr 30 Nov: dg (partition gpu_debug) MaxWall 1 h, 2 nodes per job, priority 900 (ng 500); "
+                  "1 running + 4 submitted per account",
     },
     "leonardo": {
         "args": ["--partition=boost_usr_prod", "--qos=boost_qos_dbg"],
         "qos": "boost_qos_dbg", "partition": "boost_usr_prod",
-        "max_wall_min": 30, "max_nodes": 2, "max_running": None,
-        "source": "Leonardo sacct 15 Sep-30 Nov: 177 boost_qos_dbg jobs, limits up to 30 min, up to 2 nodes",
+        "max_wall_min": 30, "max_nodes": 8, "max_running": 2,
+        "source": "Leonardo sacctmgr 30 Nov: boost_qos_dbg MaxWall 30 min, 8 nodes / 32 GPUs per user, 2 running + "
+                  "4 submitted per user, priority 80 (normal and boost_qos_lprod 40)",
     },
     "mn5": {
         "args": ["--qos=acc_debug"],
         "qos": "acc_debug", "partition": None,
-        "max_wall_min": 120, "max_nodes": 2, "max_running": 1,
-        "source": "MN5 sacctmgr 30 Nov: acc_debug MaxWall 02:00:00, MaxJobsPU 1, MaxSubmitPU 1 (DenyOnLimit); "
-                  "2-node smokes ran",
+        "max_wall_min": 120, "max_nodes": 8, "max_running": 1,
+        "source": "MN5 sacctmgr 30 Nov: acc_debug MaxWall 2 h, 8 nodes, priority 10000 (acc_ehpc 100), MaxJobsPU 1 "
+                  "and MaxSubmitPU 1 (queued + running together, DenyOnLimit)",
     },
     "jupiter": None,  # no debug QOS measured for our accounts (Jupiter down 27-30 Nov); see `flags` exit 2
 }

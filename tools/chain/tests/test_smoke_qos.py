@@ -54,8 +54,8 @@ def test_flags_per_cluster():
 def test_flags_refuses_what_does_not_fit():
     r = run("flags", "--cluster", "leonardo", "--time", "00:45:00")
     assert r.returncode == 1 and "45 min > 30 min" in r.stderr
-    r = run("flags", "--cluster", "ac", "--nodes", "2")
-    assert r.returncode == 1 and "2 nodes > 1" in r.stderr
+    r = run("flags", "--cluster", "ag", "--nodes", "8")
+    assert r.returncode == 1 and "8 nodes > 2" in r.stderr
     assert run("flags", "--cluster", "jupiter").returncode == 2
 
 
