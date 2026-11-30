@@ -215,9 +215,42 @@ body caps the steps per segment, raise that budget too. A queued successor keeps
 (users cannot raise a pending job's `TimeLimit`): edit the file, then cancel and resubmit the pending successor with
 the same `afterany`. A job held by a dependency earns no queue age, so this costs no priority.
 
+## Smokes on the debug QOS (`smoke_qos.py`, 30 Nov 2026)
+
+Every smoke goes on the debug QOS of its cluster, and no chain waits (`afterok`) on a smoke in the normal QOS.
+Why (GPU jobs named *smoke*, sacct 10-30 Nov): median wait on the normal QOS AG `ng` 2.1 h (n=24), MN5 `acc_ehpc`
+2.6 h (n=7, max 57 h); on the debug QOS AG `dg` 0.2 h (n=36), MN5 `acc_debug` 0.0 h (n=2), Leonardo
+`boost_qos_dbg` 0.0 h (n=17). On MN5 a job held by a dependency earns no queue age (Muon chain 49420556 lost 2.4
+days behind its `acc_ehpc` smoke 49420555). Evidence: docs `epics/misc/20261130_decision_rate.md` s13.
+
+```bash
+mapfile -t dbg < <(python3 smoke_qos.py flags --cluster mn5 --nodes 2 --time 01:30:00)   # exit 1: does not fit
+s=$(sbatch --parsable "${dbg[@]}" smoke.sbatch)
+python3 smoke_qos.py sbatch-after "$s" -- chain.sbatch      # refuses if $s is pending/running on a normal QOS
+python3 smoke_qos.py check-job smoke.sbatch --cluster ag    # lint a smoke file's #SBATCH lines
+python3 smoke_qos.py limits                                 # the table and where each number comes from
+```
+
+Limits read with `sacctmgr show qos` on 30 Nov 2026:
+
+| Cluster | Debug QOS | Wall | Nodes | Jobs at a time |
+|---|---|---|---|---|
+| AG | `dg` | 1 h | 2 | 1 running + 4 submitted per account (ecaifs, ecrdmomu) |
+| AC | `dg` | 1 h | 2 | 1 running + 4 submitted per account |
+| Leonardo | `boost_usr_prod` + `boost_qos_dbg` | 30 min | 8 (32 GPUs per user) | 2 running + 4 submitted per user |
+| MN5 | `acc_debug` | 2 h | 8 | 1 per user, queued and running together |
+| Jupiter | none known | - | - | - |
+
+A smoke that does not fit (longer, wider, or a wave of arms on MN5 where only one debug job may be queued): cut it to
+the debug wall (fewer steps; it must still cover start-up, memory, the first checkpoint write, the first validation
+pass and one resume; it does not measure the rate), run several
+arms one after the other inside one debug job, or submit the chain FREE (no dependency) and stop it with
+`CHAIN.stop` if the smoke fails. A smoke that stays off the debug QOS passes the docs launch lint only with
+`check_launch.py --kind smoke --waive S16="<reason>"`. Never self-submit chain segments from `acc_debug` (MaxSubmitPU 1, see above).
+
 ## Tests
 
-`python -m pytest tools/chain` (91 tests, one needs pytorch_lightning; about 40 s on CPU; `tests/test_store_guard.py` covers the store guard): the resolver's decision table on synthetic
+`python -m pytest tools/chain` (112 tests, one needs pytorch_lightning; about 40 s on CPU; `tests/test_store_guard.py` covers the store guard): the resolver's decision table on synthetic
 checkpoints, and an end-to-end chain through `tests/toy_job.sh` around a tiny Lightning trainer with anemoi's
 start semantics: refuse without a manifest, fresh from a donor, resume with the same job file, `done`, the
 guard stopping a weights-only resume, and the 2026-10-09 failure (a segment starting from the donor) stopped
@@ -247,6 +280,28 @@ A job body that does not use the chain tools adds one line after activating its 
 Inventory of files: `python3 kernel_guard.py file PATH...` (FIXED / OLD / UNLISTED-FIX-MARKERS).
 A new fixed variant joins the allowlist only after `classify` shows both markers and the one-hot bf16 gradient
 test passes (anemoi-core `models/tests/models/test_encoder_trap.py`). Tests: `tests/test_kernel_guard.py`.
+
+## Outages (30 Nov 2026, Jupiter cooling outage of 27 Nov)
+
+A cluster-wide outage kills the running segment mid-write. Two tools make the restart need one command at most.
+
+- **`chain_preflight.py`**, run by `chain_resolve` before it reads the state (set `CHAIN_PREFLIGHT=0` to skip,
+  `CHAIN_MLFLOW_DIR` if the MLflow folder is not `<root>/../logs/mlflow`). It drops NUL or unparsable lines from
+  the chain run's MLflow metric files (original kept in `<run>/preflight_backup_<UTC>/`; 26 Nov: a NUL line in
+  `metrics/lr-AdamW` killed successor 3121944 after 30 s), and, if `last.ckpt` is not a readable zip, renames it
+  `last.ckpt.broken_<UTC>` and puts the newest full training checkpoint of the run (one with `optimizer_states`)
+  in its place. The step guard then checks that step. It never stops a segment and logs every change in CHAIN.log.
+- **`chain_rearm.py scan|apply --search <dir> [--root <ckpt_root>] [--nice-others N]`** on the login node after the
+  cluster returns. Per chain root: STOPPED, DONE, LIVE (a pending or running job runs its command), REARM (no job
+  left: `apply` submits its own job file once, no dependency; `chain_next` queues the rest) or UNKNOWN. The job file
+  comes from `<root>/CHAIN.cmd`, written by `chain_next` from now on, or for older chains from `sacct
+  WorkDir,SubmitLine` of the last job in CHAIN.log. `--nice-others N` sets nice N on every other pending job of the
+  user, so training chains take the first nodes that come back. It never cancels anything.
+
+Running sandboxes use their own copy of the kit (`jobs/chain/`): copy the new files there to get the preflight.
+A keeper inside classic afterany chains was considered and not added: it dies with the job in an outage, an afterany
+successor is not lost while the job runs, and JSC asks users not to query Slurm from jobs (status page, 21 Oct).
+
 ## Read on export (`chain_reads.py`, 30 Nov 2026)
 
 Why: reads were submitted by login-node nohup drivers (`glr_reads_submit.sh`, `abl_reads_submit.sh`, `driver_ag.sh`)

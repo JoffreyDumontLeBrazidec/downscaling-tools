@@ -30,6 +30,12 @@ chain_resolve() {
   local root="$1" end_step="$2" out
   [[ -n "$root" && -n "$end_step" ]] || { echo "[chain] usage: chain_resolve <ckpt_root> <end_step>" >&2; exit 2; }
   chain_kernel_guard
+  # Outage repair (30 Nov 2026): NUL / broken MLflow lines and an unreadable last.ckpt left by a killed segment.
+  # Never stops the segment; CHAIN_PREFLIGHT=0 skips it, CHAIN_MLFLOW_DIR overrides <root>/../logs/mlflow.
+  if [[ "${CHAIN_PREFLIGHT:-1}" != 0 && -f "$root/CHAIN.json" ]]; then
+    "$CHAIN_PY" "$CHAIN_TOOLS/chain_preflight.py" repair --root "$root" \
+        ${CHAIN_MLFLOW_DIR:+--mlflow-dir "$CHAIN_MLFLOW_DIR"} || true
+  fi
   # One writer: a segment that is not CHAIN.writer refuses while that writer is alive (overlap and pool chains).
   if [[ -f "$root/CHAIN.writer" ]]; then
     "$CHAIN_PY" "$CHAIN_TOOLS/chain_handover.py" check --root "$root" || {
@@ -95,6 +101,9 @@ chain_next() {
     "$CHAIN_PY" "$CHAIN_TOOLS/chain_state.py" log --root "$root" "next NOT submitted: no job script (Command='$cmd')" || true
     return 0
   fi
+  # Record how to resubmit this chain (chain_rearm.py reads it after an outage that wiped the queue).
+  printf '%s\n%s\n' "${SLURM_SUBMIT_DIR:-$PWD}" "$cmd" > "$root/CHAIN.cmd.tmp" 2>/dev/null \
+    && mv -f "$root/CHAIN.cmd.tmp" "$root/CHAIN.cmd" 2>/dev/null || true
   pending="$(squeue -h -u "${USER:-$(id -un)}" -t PENDING -o '%i|%o' 2>/dev/null \
              | awk -F'|' -v c="$cmd" '$2 == c { print $1; exit }')" || true
   if [[ -n "$pending" ]]; then
