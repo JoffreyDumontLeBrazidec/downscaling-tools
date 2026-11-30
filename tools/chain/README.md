@@ -220,6 +220,28 @@ A job body that does not use the chain tools adds one line after activating its 
 Inventory of files: `python3 kernel_guard.py file PATH...` (FIXED / OLD / UNLISTED-FIX-MARKERS).
 A new fixed variant joins the allowlist only after `classify` shows both markers and the one-hot bf16 gradient
 test passes (anemoi-core `models/tests/models/test_encoder_trap.py`). Tests: `tests/test_kernel_guard.py`.
+
+## Outages (30 Nov 2026, Jupiter cooling outage of 27 Nov)
+
+A cluster-wide outage kills the running segment mid-write. Two tools make the restart need one command at most.
+
+- **`chain_preflight.py`**, run by `chain_resolve` before it reads the state (set `CHAIN_PREFLIGHT=0` to skip,
+  `CHAIN_MLFLOW_DIR` if the MLflow folder is not `<root>/../logs/mlflow`). It drops NUL or unparsable lines from
+  the chain run's MLflow metric files (original kept in `<run>/preflight_backup_<UTC>/`; 26 Nov: a NUL line in
+  `metrics/lr-AdamW` killed successor 3121944 after 30 s), and, if `last.ckpt` is not a readable zip, renames it
+  `last.ckpt.broken_<UTC>` and puts the newest full training checkpoint of the run (one with `optimizer_states`)
+  in its place. The step guard then checks that step. It never stops a segment and logs every change in CHAIN.log.
+- **`chain_rearm.py scan|apply --search <dir> [--root <ckpt_root>] [--nice-others N]`** on the login node after the
+  cluster returns. Per chain root: STOPPED, DONE, LIVE (a pending or running job runs its command), REARM (no job
+  left: `apply` submits its own job file once, no dependency; `chain_next` queues the rest) or UNKNOWN. The job file
+  comes from `<root>/CHAIN.cmd`, written by `chain_next` from now on, or for older chains from `sacct
+  WorkDir,SubmitLine` of the last job in CHAIN.log. `--nice-others N` sets nice N on every other pending job of the
+  user, so training chains take the first nodes that come back. It never cancels anything.
+
+Running sandboxes use their own copy of the kit (`jobs/chain/`): copy the new files there to get the preflight.
+A keeper inside classic afterany chains was considered and not added: it dies with the job in an outage, an afterany
+successor is not lost while the job runs, and JSC asks users not to query Slurm from jobs (status page, 21 Oct).
+
 ## Read on export (`chain_reads.py`, 30 Nov 2026)
 
 Why: reads were submitted by login-node nohup drivers (`glr_reads_submit.sh`, `abl_reads_submit.sh`, `driver_ag.sh`)

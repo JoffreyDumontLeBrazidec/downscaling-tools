@@ -23,5 +23,6 @@ for f in "$FAKE_SLURM_DIR"/jobs/*; do
   [[ -f "$f" ]] || continue
   st="$(sed -n 's/^state=//p' "$f")"
   [[ ",$states," == *",$st,"* ]] || continue
-  cmd="$(sed -n 's/^command=//p' "$f")"; echo "$(basename "$f")|${cmd% }"
+  cmd="$(sed -n 's/^command=//p' "$f")"
+  if [[ "$fmt" == "%i|%T|%o" ]]; then echo "$(basename "$f")|$st|${cmd% }"; else echo "$(basename "$f")|${cmd% }"; fi
 done
