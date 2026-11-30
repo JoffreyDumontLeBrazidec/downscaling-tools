@@ -49,6 +49,19 @@ chain_resolve() {
   fi
 }
 
+# Segment wall (decision-rate plan R2, 30 Nov 2026): warn, never refuse, when this job's time limit is shorter than
+# the longest segment its cluster allows (AG/AC 48 h, MN5 72 h, Leonardo 96 h on boost_qos_lprod) or above the
+# Jupiter cap (12 h). Cluster from $CHAIN_CLUSTER, else $SLURM_CLUSTER_NAME. The warning goes to stderr and CHAIN.log.
+# Called by chain_next and chain_next_overlap; a body may call it on its own.
+chain_wall_check() {
+  local root="$1" info tl qos
+  [[ -n "${SLURM_JOB_ID:-}" ]] || return 0
+  info="$(scontrol show job "$SLURM_JOB_ID" 2>/dev/null)" || true
+  tl="$(sed -n 's/.*TimeLimit=\([^[:space:]]*\).*/\1/p' <<< "$info" | head -n 1)"
+  qos="$(sed -n 's/.*QOS=\([^[:space:]]*\).*/\1/p' <<< "$info" | head -n 1)"
+  "$CHAIN_PY" "$CHAIN_TOOLS/chain_state.py" wall-check --time-limit "$tl" --qos "$qos" --root "$root" || true
+}
+
 # On-demand segments: queue this same job file once more, with --dependency=afterany on this job, so a chain needs
 # one submission instead of a pre-submitted series. Call it right after chain_resolve (so a segment that dies in
 # its first minutes still has its successor queued). No successor when: not inside Slurm, CHAIN.stop exists, the
@@ -66,6 +79,7 @@ chain_next() {
     echo "[chain] WARNING: no successor submitted (reason above); the chain ends after this segment" >&2
     return 0
   fi
+  chain_wall_check "$root"
   cmd="$(scontrol show job "$SLURM_JOB_ID" 2>/dev/null | sed -n 's/^[[:space:]]*Command=//p' | head -n 1)" || true
   read -r -a cmd_words <<< "$cmd"
   if [[ ${#cmd_words[@]} -eq 0 || ! -f "${cmd_words[0]}" ]]; then
@@ -171,6 +185,7 @@ chain_next_overlap() {
     "$CHAIN_PY" "$CHAIN_TOOLS/chain_state.py" log --root "$root" "overlap-next NOT submitted: no job script" || true
     return 0
   fi
+  chain_wall_check "$root"
   "$CHAIN_PY" "$CHAIN_TOOLS/chain_handover.py" next --root "$root" --begin-delay "$delay" \
       --max-pending "$max_pending" --job-file "${cmd_words[0]}" -- "${cmd_words[@]:1}" || true
 }

@@ -188,6 +188,32 @@ Body order: `chain_takeover` -> `chain_resolve` -> `chain_next_auto` -> `chain_f
 with a min writer age (e.g. `0 21600` on a 24 h segment). Pool chains have the fence but no keeper yet.
 `smoke/shape_probe.sh` prints the scheduler's expected start per job shape (`sbatch --test-only`, nothing submitted).
 
+## Segment length per cluster (`wall-check`, 30 Nov 2026)
+
+Every segment end is a queue gap. In November 2026 AG chains with 12 h segments lost 40 % of chain wall to gaps
+(33 gaps, median 10.8 h; docs `epics/misc/20261130_decision_rate.md` s3). Set the job file's `#SBATCH --time` to the
+longest segment the QOS allows:
+
+| Cluster (Slurm ClusterName) | QOS | Segment |
+|---|---|---|
+| AG (`ag`), AC (`ac`) | `ng` (MaxWall 2-00:00:00) | `--time=2-00:00:00` |
+| Jupiter | booster | `--time=12:00:00` (owner cap; above it warns too) |
+| MN5 | `acc_ehpc` (3 d) | `--time=3-00:00:00` |
+| Leonardo | `boost_qos_lprod` (4 d) | `--time=4-00:00:00` (`normal`: 24 h) |
+
+`chain_next` and `chain_next_overlap` call `chain_wall_check`: a shorter (or, on Jupiter, longer) limit prints a
+WARNING and writes `wall WARNING ...` to `CHAIN.log`; it never stops the segment. Cluster from `$CHAIN_CLUSTER`, else
+`$SLURM_CLUSTER_NAME` (empty on login nodes). Lint a job file before submitting:
+
+```bash
+python3 chain_state.py wall-check --cluster ag --job-file job.sbatch --strict   # exit 3 if the segment is short
+```
+
+A longer `--time` only helps when the body ends a segment at the wall (Slurm kill; `last.ckpt` every 1k steps). If a
+body caps the steps per segment, raise that budget too. A queued successor keeps the limit it was submitted with
+(users cannot raise a pending job's `TimeLimit`): edit the file, then cancel and resubmit the pending successor with
+the same `afterany`. A job held by a dependency earns no queue age, so this costs no priority.
+
 ## Tests
 
 `python -m pytest tools/chain` (25 tests, about 40 s on CPU; `tests/test_store_guard.py` covers the store guard): the resolver's decision table on synthetic
