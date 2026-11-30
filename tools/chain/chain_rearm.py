@@ -152,8 +152,12 @@ def classify(root, jobs):
         return "STOPPED", "", None
     m = cs._read_manifest(root)
     step = None
-    if m.get("run_id"):
-        last = os.path.join(root, m["run_id"], "last.ckpt")
+    run_id = m.get("run_id")
+    if not run_id:
+        runs = [r for r in cs.runs_with_checkpoints(root) if r not in set(m.get("ignored_runs", []))]
+        run_id = runs[0] if len(runs) == 1 else None
+    if run_id:
+        last = os.path.join(root, run_id, "last.ckpt")
         if os.path.isfile(last):
             try:
                 step = cs.checkpoint_step(last)

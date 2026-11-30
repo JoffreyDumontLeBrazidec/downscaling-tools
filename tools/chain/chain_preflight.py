@@ -12,7 +12,7 @@ starts later on a dirty state and dies in seconds, and the chain then ends with 
 
 MLflow: in each metrics, params and tags file of the chain's run (<mlflow-dir>/<experiment>/<run_id>/), lines that
 hold NUL bytes or do not parse are dropped; the original goes to <run>/preflight_backup_<UTC>/ first. Default
-mlflow dir: <root>/../logs/mlflow (the anemoi layout). Nothing is touched when every line parses.
+mlflow dirs: <root>/../logs/mlflow, <root>/../outputs/*/logs/mlflow, <root>/../../outputs/*/logs/mlflow. Nothing is touched when every line parses.
 Checkpoint: if <root>/<run_id>/last.ckpt cannot be read (broken zip, no integer global_step) it is renamed
 last.ckpt.broken_<UTC> and the newest other full training checkpoint of the run (one that holds optimizer_states)
 becomes last.ckpt (hard link, else copy). The resume then starts from that step; the step guard checks it. If no
@@ -155,6 +155,29 @@ def repair_last_ckpt(run_dir, log):
     return step
 
 
+def _sole_run(root, m):
+    """Run id of a chain whose manifest records none yet (adopted at the next resolve): the only run there."""
+    ignored = set(m.get("ignored_runs", []))
+    runs = [r for r in cs.runs_with_checkpoints(root) if r not in ignored]
+    return runs[0] if len(runs) == 1 else None
+
+
+def mlflow_run_dirs(root, run_id, mlflow_dir=None):
+    """<mlflow>/<experiment>/<run_id> folders. Searched: the given dir, else <root>/../logs/mlflow and
+    <root>/../../outputs/*/logs/mlflow and <root>/../outputs/*/logs/mlflow (sandbox layouts seen on Jupiter)."""
+    if mlflow_dir:
+        bases = [mlflow_dir]
+    else:
+        up1, up2 = os.path.dirname(root), os.path.dirname(os.path.dirname(root))
+        bases = [os.path.join(up1, "logs", "mlflow")]
+        bases += glob.glob(os.path.join(up1, "outputs", "*", "logs", "mlflow"))
+        bases += glob.glob(os.path.join(up2, "outputs", "*", "logs", "mlflow"))
+    found = []
+    for b in bases:
+        found += glob.glob(os.path.join(b, "*", run_id))
+    return sorted(set(d for d in found if os.path.isdir(d)))
+
+
 def cmd_repair(a):
     root = os.path.abspath(a.root)
     log = (lambda m: (cs._log(root, m), sys.stderr.write("[chain] " + m + "\n")))
@@ -163,7 +186,7 @@ def cmd_repair(a):
     except Exception as e:
         sys.stderr.write("[chain] preflight: no readable manifest in {} ({}); nothing done\n".format(root, e))
         return 0
-    run_id = m.get("run_id")
+    run_id = m.get("run_id") or _sole_run(root, m)
     if not run_id:
         return 0
     if os.path.exists(os.path.join(root, cs.STOP)):
@@ -172,8 +195,7 @@ def cmd_repair(a):
         repair_last_ckpt(os.path.join(root, run_id), log)
     except Exception as e:
         log("preflight ckpt: error {!r}; nothing changed".format(e))
-    mlflow = a.mlflow_dir or os.path.join(os.path.dirname(root), "logs", "mlflow")
-    for run_dir in sorted(glob.glob(os.path.join(mlflow, "*", run_id))):
+    for run_dir in mlflow_run_dirs(root, run_id, a.mlflow_dir):
         try:
             repair_mlflow_run(run_dir, log)
         except Exception as e:

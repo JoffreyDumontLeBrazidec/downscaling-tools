@@ -141,3 +141,15 @@ def test_script_of_skips_option_values_and_args(tmp_path):
     (tmp_path / "job.sbatch").write_text("#!/bin/bash\n")
     assert chain_rearm.script_of(["-D", "/nonexistent", "job.sbatch", "a", "b"], str(tmp_path)) == \
         str(tmp_path / "job.sbatch")
+
+
+def test_unrecorded_run_id_and_sandbox_mlflow_layout(tmp_path):
+    """Jupiter layout: <sb>/chains/<name> root with run_id null, MLflow in <sb>/outputs/<tag>/logs/mlflow."""
+    root = tmp_path / "sb" / "chains" / "c1"
+    chain_state.main(["init", "--root", str(root)])
+    _ckpt(root / "r9" / "last.ckpt", 500)
+    met = tmp_path / "sb" / "outputs" / "tag" / "logs" / "mlflow" / "77" / "r9" / "metrics" / "lr"
+    met.parent.mkdir(parents=True)
+    met.write_bytes(b"1 0.1 1\n\x00\x00")
+    chain_preflight.main(["repair", "--root", str(root)])
+    assert met.read_bytes() == b"1 0.1 1\n"
