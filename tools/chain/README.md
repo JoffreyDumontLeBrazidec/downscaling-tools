@@ -220,3 +220,37 @@ A job body that does not use the chain tools adds one line after activating its 
 Inventory of files: `python3 kernel_guard.py file PATH...` (FIXED / OLD / UNLISTED-FIX-MARKERS).
 A new fixed variant joins the allowlist only after `classify` shows both markers and the one-hot bf16 gradient
 test passes (anemoi-core `models/tests/models/test_encoder_trap.py`). Tests: `tests/test_kernel_guard.py`.
+## Read on export (`chain_reads.py`, 30 Nov 2026)
+
+Why: reads were submitted by login-node nohup drivers (`glr_reads_submit.sh`, `abl_reads_submit.sh`, `driver_ag.sh`)
+or by the next fleet check. The drivers died; FS242_200k sat unscored for a day (docs ledger 168, idea I1). Here the
+training segment, which runs anyway, submits the read of a pre-registered step as soon as its export lands.
+
+Register once per chain, on the login node: a JSON file `<root>/CHAIN.reads` (format and placeholders in the
+docstring of `chain_reads.py`): `tag`, the steps (`steps` list, or `every` + `to` [+ `from`]), and the `stages`
+(each a job file + args, or a `wrap` command, with its own sbatch options). Then `chain_reads.py check --root <root>`.
+
+When the export `<root>/<run_id>/inference-ema2000-*-step_<S6>.ckpt` is at least 180 s old and opens as a zip, the
+segment sbatches stage 1, each next stage `afterok` the previous one with `--kill-on-invalid-dep=yes`, and a record
+job `afterany` the last stage that appends one line to `<root>/VERDICT` (the VERDICT line of
+`<workdir>/verdict/verdict.json` written by `eval.cli verdict`, or `NO VERDICT` with the job ids). Each job runs in
+`<root>/reads/step_<S>/` (logs in `logs/`); values reach it only as arguments (Atos drops the environment). Each step
+is submitted once (marker `<root>/.chain_reads/step_<S>`, O_EXCL); a failed first sbatch is retried on the next pass;
+a pass submits at most 2 steps. Only `sbatch` is called from the job, never `squeue` (JSC rule).
+
+Body order of every mode (classic, overlap, pool):
+
+```bash
+chain_takeover    "$CKPT_ROOT"
+chain_resolve     "$CKPT_ROOT" "$END_STEP"
+chain_next_auto   "$CKPT_ROOT"
+chain_fence       "$CKPT_ROOT"
+chain_reads_start "$CKPT_ROOT"     # a pass now (exports a killed segment left), then every CHAIN_READS_EVERY s (300)
+srun ...                           # training (no bare `wait` after `srun &`: use `wait <pid>`)
+chain_reads_stop  "$CKPT_ROOT"     # stop the loop, a last pass
+chain_record      "$CKPT_ROOT"
+```
+
+No `CHAIN.reads`: both calls do nothing. A segment killed at its time limit skips the last pass; the next segment's
+first pass takes the export. `chain_reads.py status --root <root>` lists each step (waiting, submitted, recorded)
+and the VERDICT lines. Tests: `tests/test_reads.py`. Real-Slurm smoke: `smoke/reads_smoke.sh` (CPU only).
