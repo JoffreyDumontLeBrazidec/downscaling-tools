@@ -647,11 +647,18 @@ def run(predictions_dir, lane_config: dict, eval_config: dict, *, output_dir=Non
                        f"valid time ({r.corr_prev:.3f}) than with the window ending at it ({r.corr_valid:.3f})")
     pd.DataFrame(ranks).to_csv(output_dir / "rank_hist.csv", index=False)
     summ = summarise(df)
+    # Single-input draws (e.g. the zarr_split route: every member from one input row) measure the sampler's spread
+    # only: their fair CRPS, spread and spread/skill are NOT ensemble scores (4 Nov 2026 rule). Every table says so
+    # in a column, so a number copied out of the csv carries the flag with it (review of 30 Nov 2026).
+    ensemble_valid = not is_single_input(construction)
+    summ["ensemble_score_valid"] = ensemble_valid
     summ.to_csv(output_dir / "summary.csv", index=False)
     pr = paired(df)
+    pr["ensemble_score_valid"] = ensemble_valid
     pr.to_csv(output_dir / "paired.csv", index=False)
     meta = {
         "evaluator": "obs_points", "predictions_dir": str(predictions_dir),
+        "ensemble_score_valid": ensemble_valid,
         "run_label": str(run_label or eval_config.get("run_label") or predictions_dir.name),
         "cache_dir": str(cache_dir), "cache_meta": cache_meta,
         "config": {k: (list(v) if isinstance(v, tuple) else v) for k, v in cfg.items()},

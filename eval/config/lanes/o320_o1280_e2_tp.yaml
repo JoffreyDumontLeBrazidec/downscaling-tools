@@ -8,7 +8,7 @@ base: o320_o1280
 # Per-bin tp spectra: box_spectra on the same directory.
 
 allowed_hosts:
-  evaluate: [jupiter, atos_ac, atos_ag]
+  evaluate: [jupiter, atos_ac, atos_ag, leonardo_box]
 
 precip_read:
   var: tp
@@ -57,6 +57,7 @@ obs_points:
   cache:
     jupiter: /e/data1/jureap-data/ecmwf/users/jdumont/station_caches/e2_2023_v1
     atos: /home/ecm5702/hpcperm/data/station_caches/e2_2023_v1
+    leonardo: /leonardo_work/DestE_340_26/users/jdumontl/failover/station_caches/e2_2023_v1
   vars: [2t, 10ff, msl, tp]
   regions:
     all: null

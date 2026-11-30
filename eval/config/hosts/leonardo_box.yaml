@@ -1,0 +1,34 @@
+# CINECA LEONARDO booster (4x A100 64 GB per node, x86_64): one-GPU E2 box reads (o320 -> o1280,
+# 36 -> 9 km Europe box) as Slurm arrays. Added 2026-11-30 for the 1-GPU box read of the
+# decision-rate plan (docs epics/misc/20261130_decision_rate.md s17, R3, brief B). Kit and
+# one-line submit: kits/20261130-leo-box-read/. Sandbox
+# /leonardo_work/DestE_340_26/users/jdumontl/sandbox/20261130-box-read-1gpu.
+#
+# CHECKPOINT-SPECIFIC: the PYTHONPATH below is the training tree of db_e2_crop_leo_30k
+# (anemoi-core 907e36c1, anemoi-datasets 870fb9bc). For a checkpoint trained on another tree,
+# replace the anemoi-core / anemoi-datasets paths here AND in the kit's env.sh.
+# Leonardo has no MARS, FDB or metview. The E2 predict route here is zarr_split: all members draw
+# from ONE input row, so obs_points fair CRPS / spread are single-input diagnostics
+# (ensemble_score_valid = false in the tables), never ensemble scores.
+code_root: /leonardo_work/DestE_340_26/users/jdumontl/sandbox/20261130-box-read-1gpu/downscaling-tools
+scratch_root: /leonardo_work/DestE_340_26/users/jdumontl/sandbox/20261130-box-read-1gpu/scratch
+perm_root: /leonardo_work/DestE_340_26/users/jdumontl/sandbox/20261130-box-read-1gpu/scratch
+venv: /leonardo_work/DestE_340_26/users/jdumontl/venvs/pristine-uv-x86_64
+
+scheduler:
+  qos: normal
+  extra_directives:
+    - "--account=DestE_340_26"
+    - "--partition=boost_usr_prod"
+    - "--gres=gpu:1"
+  default_time: "04:00:00"
+  default_mem: 120G
+  default_cpus: 8
+
+environment_setup:
+  module_loads: []
+  exports:
+    PYTHONPATH: /leonardo_work/DestE_340_26/users/jdumontl/sandbox/20261105-db-e2-crop/anemoi-datasets/src:/leonardo_work/DestE_340_26/users/jdumontl/sandbox/20261105-db-e2-crop/code/anemoi-core/training/src:/leonardo_work/DestE_340_26/users/jdumontl/sandbox/20261105-db-e2-crop/code/anemoi-core/models/src:/leonardo_work/DestE_340_26/users/jdumontl/sandbox/20261105-db-e2-crop/code/anemoi-core/graphs/src
+    OMP_NUM_THREADS: "4"
+    MKL_NUM_THREADS: "4"
+  venv_activate: /leonardo_work/DestE_340_26/users/jdumontl/venvs/pristine-uv-x86_64/bin/activate
