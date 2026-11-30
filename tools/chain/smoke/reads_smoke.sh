@@ -7,8 +7,8 @@
 #   bash reads_smoke.sh <smoke_dir> <sbatch option>...
 #   AG:       bash reads_smoke.sh $SCRATCH/reads_smoke_ag --account=ecaifs --partition=gpu --qos=ng --gpus-per-node=0 --time=00:15:00
 #   AC:       bash reads_smoke.sh $SCRATCH/reads_smoke_ac --qos=nf --time=00:15:00
-#   MN5:      bash reads_smoke.sh <dir> --account=ehpc01 --qos=gp_ehpc --time=00:15:00
-#   Leonardo: bash reads_smoke.sh <dir> --account=DestE_340_26 --partition=dcgp_usr_prod --time=00:15:00
+#   MN5:      bash reads_smoke.sh <dir> --account=ehpc01 --qos=gp_ehpc --nodes=1 --ntasks=1 --cpus-per-task=2 --time=00:15:00
+#   Leonardo: bash reads_smoke.sh <dir> --account=DestE_340_26 --partition=lrd_all_serial --ntasks=1 --cpus-per-task=1 --time=00:15:00
 #   Jupiter:  bash reads_smoke.sh <dir> --account=e-sta-destine --partition=booster --time=00:15:00
 # Then, after about 10-30 min: bash reads_smoke.sh <smoke_dir> --audit
 set -euo pipefail

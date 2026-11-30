@@ -231,8 +231,8 @@ docstring of `chain_reads.py`): `tag`, the steps (`steps` list, or `every` + `to
 (each a job file + args, or a `wrap` command, with its own sbatch options). Then `chain_reads.py check --root <root>`.
 
 When the export `<root>/<run_id>/inference-ema2000-*-step_<S6>.ckpt` is at least 180 s old and opens as a zip, the
-segment sbatches stage 1, each next stage `afterok` the previous one with `--kill-on-invalid-dep=yes`, and a record
-job `afterany` the last stage that appends one line to `<root>/VERDICT` (the VERDICT line of
+segment sbatches the stages, each `afterok` the stages in its `"after"` list (default the previous stage; `"after": []`
+runs it in parallel) with `--kill-on-invalid-dep=yes`, and a record job `afterany` every stage that appends one line to `<root>/VERDICT` (the VERDICT line of
 `<workdir>/verdict/verdict.json` written by `eval.cli verdict`, or `NO VERDICT` with the job ids). Each job runs in
 `<root>/reads/step_<S>/` (logs in `logs/`); values reach it only as arguments (Atos drops the environment). Each step
 is submitted once (marker `<root>/.chain_reads/step_<S>`, O_EXCL); a failed first sbatch is retried on the next pass;

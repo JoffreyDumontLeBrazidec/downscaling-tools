@@ -25,9 +25,10 @@ root, the folder of CHAIN.json). Example:
       "record_sbatch": ["--partition=par", "--time=00:05:00"]   # default: the last stage's sbatch options
     }
 
-A stage is a job file ("job" + "args") or a shell command ("wrap", sbatch --wrap). Stage k+1 runs
-`--dependency=afterok:<stage k> --kill-on-invalid-dep=yes`, so a failed stage cancels the rest instead of leaving
-them pending for ever. A last, tiny "record" job (`afterany` on the last stage, `--kill-on-invalid-dep=no`)
+A stage is a job file ("job" + "args") or a shell command ("wrap", sbatch --wrap). A stage runs
+`--dependency=afterok:<...> --kill-on-invalid-dep=yes` on the stages named in its "after" list (default: the previous
+stage; "after": [] = no dependency, so independent reads run in parallel), so a failed stage cancels what depends on it
+instead of leaving it pending for ever. A last, tiny "record" job (`afterany` on every stage, `--kill-on-invalid-dep=no`)
 appends one line to `<root>/VERDICT`: the VERDICT line of verdict.json, or `NO VERDICT` with the job ids when a
 stage failed. Values reach the jobs only as arguments (Atos drops the submitter's environment, SBATCH_EXPORT=NONE).
 
@@ -137,6 +138,8 @@ def _validate(reg, path):
             raise Bad("{}: each stage needs a 'name'".format(w))
         if s["name"] in names or s["name"] == "record":
             raise Bad("{}: stage name '{}' repeated or reserved".format(w, s["name"]))
+        if "after" in s and (not isinstance(s["after"], list) or any(n not in names for n in s["after"])):
+            raise Bad("{}: 'after' must list names of EARLIER stages (got {})".format(w, s["after"]))
         names.add(s["name"])
         if ("job" in s) == ("wrap" in s):
             raise Bad("{}: give exactly one of 'job' (job file) or 'wrap' (shell command)".format(w))
@@ -271,21 +274,32 @@ def _stage_argv(s, v, dep, log_dir, name):
     return opts + ["--wrap={}".format(s["wrap"].format(**v))]
 
 
+def _deps(reg, k):
+    """Names of the stages stage k waits for (afterok): its "after" list, else the previous stage."""
+    s = reg["stages"][k]
+    if "after" in s:
+        return list(s["after"])
+    return [reg["stages"][k - 1]["name"]] if k > 0 else []
+
+
 def submit_step(root, reg, step, export, dry=False):
-    """Submit the stages of one step, chained afterok, then the record job afterany. Returns the marker dict."""
+    """Submit the stages of one step (each afterok its "after" stages, default the previous one), then the record
+    job afterany all stages. Returns the marker dict."""
     v = _values(root, reg, step, export)
     log_dir = os.path.join(v["workdir"], "logs")
     if dry:
-        prev = None
-        for s in reg["stages"]:
+        for k, s in enumerate(reg["stages"]):
+            d = _deps(reg, k)
             _log(root, "DRY step {} stage {}: sbatch {}".format(step, s["name"], " ".join(
-                _stage_argv(s, v, ("afterok:<{}>".format(prev), "yes") if prev else None, log_dir, s["name"]))))
-            prev = s["name"]
+                _stage_argv(s, v, ("afterok:" + ":".join("<{}>".format(n) for n in d), "yes") if d else None,
+                            log_dir, s["name"]))))
         return {"state": "dry"}
     os.makedirs(log_dir, exist_ok=True)
-    jobs, prev = [], None
+    jobs, ids = [], {}
     for k, s in enumerate(reg["stages"]):
-        argv = _stage_argv(s, v, ("afterok:{}".format(prev), "yes") if prev else None, log_dir, s["name"])
+        d = _deps(reg, k)
+        argv = _stage_argv(s, v, ("afterok:" + ":".join(ids[n] for n in d), "yes") if d else None, log_dir,
+                           s["name"])
         jid, err = _sbatch(argv, v["workdir"], reg)
         if jid is None:
             d = {"state": "failed" if k == 0 else "partial", "jobs": jobs, "failed_stage": s["name"], "error": err,
@@ -298,7 +312,8 @@ def submit_step(root, reg, step, export, dry=False):
                     s["name"], err, ",".join("{}={}".format(n, j) for n, j in jobs)))
             return d
         jobs.append((s["name"], jid))
-        prev = jid
+        ids[s["name"]] = jid
+    prev = ":".join(j for _, j in jobs)
     rec_opts = list(reg.get("record_sbatch") or [o for o in reg["stages"][-1].get("sbatch", [])
                                                  if not o.startswith("--time")] + ["--time=00:10:00"])
     rec = {"name": "record", "sbatch": rec_opts,
