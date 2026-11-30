@@ -188,6 +188,39 @@ Body order: `chain_takeover` -> `chain_resolve` -> `chain_next_auto` -> `chain_f
 with a min writer age (e.g. `0 21600` on a 24 h segment). Pool chains have the fence but no keeper yet.
 `smoke/shape_probe.sh` prints the scheduler's expected start per job shape (`sbatch --test-only`, nothing submitted).
 
+## Smokes on the debug QOS (`smoke_qos.py`, 30 Nov 2026)
+
+Every smoke goes on the debug QOS of its cluster, and no chain waits (`afterok`) on a smoke in the normal QOS.
+Why (GPU jobs named *smoke*, sacct 10-30 Nov): median wait on the normal QOS AG `ng` 2.1 h (n=24), MN5 `acc_ehpc`
+2.6 h (n=7, max 57 h); on the debug QOS AG `dg` 0.2 h (n=36), MN5 `acc_debug` 0.0 h (n=2), Leonardo
+`boost_qos_dbg` 0.0 h (n=17). On MN5 a job held by a dependency earns no queue age (Muon chain 49420556 lost 2.4
+days behind its `acc_ehpc` smoke 49420555). Evidence: docs `epics/misc/20261130_decision_rate.md` s13.
+
+```bash
+mapfile -t dbg < <(python3 smoke_qos.py flags --cluster mn5 --nodes 2 --time 01:30:00)   # exit 1: does not fit
+s=$(sbatch --parsable "${dbg[@]}" smoke.sbatch)
+python3 smoke_qos.py sbatch-after "$s" -- chain.sbatch      # refuses if $s is pending/running on a normal QOS
+python3 smoke_qos.py check-job smoke.sbatch --cluster ag    # lint a smoke file's #SBATCH lines
+python3 smoke_qos.py limits                                 # the table and where each number comes from
+```
+
+Limits read with `sacctmgr show qos` on 30 Nov 2026:
+
+| Cluster | Debug QOS | Wall | Nodes | Jobs at a time |
+|---|---|---|---|---|
+| AG | `dg` | 1 h | 2 | 1 running + 4 submitted per account (ecaifs, ecrdmomu) |
+| AC | `dg` | 1 h | 2 | 1 running + 4 submitted per account |
+| Leonardo | `boost_usr_prod` + `boost_qos_dbg` | 30 min | 8 (32 GPUs per user) | 2 running + 4 submitted per user |
+| MN5 | `acc_debug` | 2 h | 8 | 1 per user, queued and running together |
+| Jupiter | none known | - | - | - |
+
+A smoke that does not fit (longer, wider, or a wave of arms on MN5 where only one debug job may be queued): cut it to
+the debug wall (fewer steps; it must still cover start-up, memory, the first checkpoint write, the first validation
+pass and one resume; it does not measure the rate), run several
+arms one after the other inside one debug job, or submit the chain FREE (no dependency) and stop it with
+`CHAIN.stop` if the smoke fails. A smoke that stays off the debug QOS passes the docs launch lint only with
+`check_launch.py --kind smoke --waive S16="<reason>"`. Never self-submit chain segments from `acc_debug` (MaxSubmitPU 1, see above).
+
 ## Tests
 
 `python -m pytest tools/chain` (25 tests, about 40 s on CPU; `tests/test_store_guard.py` covers the store guard): the resolver's decision table on synthetic
