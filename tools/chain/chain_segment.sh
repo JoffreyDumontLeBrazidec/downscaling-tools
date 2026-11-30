@@ -221,3 +221,32 @@ chain_reads_stop() {
   [[ -f "$root/CHAIN.reads" ]] || return 0
   "$CHAIN_PY" "$CHAIN_TOOLS/chain_reads.py" scan --root "$root" || true
 }
+
+# ── Inline read (30 Nov 2026, chain_reads.py "inline", docs decision_rate s10) ─────────────────────────────
+# SCREEN-TC (or any registered inline cmd) on this job's own GPUs at an export: the background pass stops training
+# (SIGTERM to the pid given here) once the export and last.ckpt >= S are complete, nothing is being written and
+# enough wall is left; the body then runs the screen and relaunches training from last.ckpt. Body shape:
+#   chain_reads_start "$CKPT_ROOT"
+#   chain_reads_inline "$CKPT_ROOT"                 # a screen deferred by an earlier segment runs first
+#   while :; do
+#     <overrides from CHAIN_ACTION>; srun ... & chain_reads_train_pid "$CKPT_ROOT" $!; wait $!; rc=$?
+#     chain_reads_train_pid "$CKPT_ROOT" ""
+#     chain_reads_paused "$CKPT_ROOT" || break      # a normal end (wall, crash): leave the loop as before
+#     chain_reads_inline "$CKPT_ROOT"; chain_record "$CKPT_ROOT"; chain_resolve "$CKPT_ROOT" "$END_STEP"
+#   done
+#   chain_reads_stop "$CKPT_ROOT"; chain_record "$CKPT_ROOT"; exit $rc
+# Refused (ordinary stages instead) for overlap and pool chains. No "inline" in CHAIN.reads: all calls are no-ops.
+chain_reads_train_pid() {
+  local root="$1" pid="$2" f="$1/.chain_reads/train_${SLURM_JOB_ID:-local}.pid"
+  [[ -f "$root/CHAIN.reads" ]] || return 0
+  mkdir -p "$root/.chain_reads"
+  if [[ -n "$pid" ]]; then echo "$pid" > "$f"; else rm -f "$f"; fi
+}
+chain_reads_paused() {
+  [[ -f "$1/CHAIN.reads" ]] || return 1
+  "$CHAIN_PY" "$CHAIN_TOOLS/chain_reads.py" paused --root "$1"
+}
+chain_reads_inline() {
+  [[ -f "$1/CHAIN.reads" ]] || return 0
+  "$CHAIN_PY" "$CHAIN_TOOLS/chain_reads.py" inline --root "$1" || true
+}
