@@ -30,6 +30,13 @@ _gaps = ["{}->{} {:.0f} s".format(jobs[i - 1], jobs[i], (_t[i] - _t[i - 1]).tota
          for i in range(1, len(rows)) if jobs[i] != jobs[i - 1]]
 _inner = sorted((_t[i] - _t[i - 1]).total_seconds() for i in range(1, len(rows)) if jobs[i] == jobs[i - 1])
 print("write interval at each handover (last write of old writer -> first write of new): {}".format("; ".join(_gaps) or "none"))
+_span = {}
+for _j, _ti in zip(jobs, _t):
+    _span.setdefault(_j, [_ti, _ti])[1] = _ti
+_ov = [(x, y) for x in _span for y in _span if x < y and _span[x][0] <= _span[y][1] and _span[y][0] <= _span[x][1]]
+print("ONE-WRITER CHECK: {} (pairs of jobs whose write intervals overlap: {})".format("PASS" if not _ov else "FAIL", _ov or "none"))
+if _ov:
+    ok = False
 if _inner:
     print("write interval inside a writer: median {:.0f} s (n={})".format(_inner[len(_inner) // 2], len(_inner)))
 print("{} {} writes, {} writers, {} checkpoint handovers, {} timeout kills, {} refusals, last step {}".format(
