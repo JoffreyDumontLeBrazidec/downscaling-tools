@@ -2,4 +2,5 @@
 # Fake scontrol: 'show job <id>' prints the Command= line.
 f="$FAKE_SLURM_DIR/jobs/$3"; [[ -f "$f" ]] || exit 1
 cmd="$(sed -n 's/^command=//p' "$f")"
-echo "JobId=$3 JobName=toy"; echo "   Command=${cmd% }"; echo "   WorkDir=/tmp"
+echo "JobId=$3 JobName=toy"; echo "   TimeLimit=${FAKE_TIMELIMIT:-12:00:00} TimeMin=N/A QOS=${FAKE_QOS:-normal}"
+echo "   Command=${cmd% }"; echo "   WorkDir=/tmp"

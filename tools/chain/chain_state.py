@@ -288,6 +288,92 @@ def cmd_next_check(a):
         same, starts[-1], a.max_same_start))
 
 
+# Segment length per cluster (decision-rate plan R2, docs epics/misc/20261130_decision_rate.md s3, 30 Nov 2026): every
+# gap between segments is queue time, so a segment should be as long as the QOS allows. AG chains with 12 h segments
+# lost 40 % of chain wall to gaps in Nov 2026 (33 gaps, median 10.8 h). Jupiter is capped at 12 h by the owner's rule.
+# Hours: (recommended segment, hard cap or None). Leonardo 96 h needs QOS boost_qos_lprod (normal: 24 h).
+SEGMENT_WALL_H = {"ag": (48, None), "ac": (48, None), "jupiter": (12, 12), "mn5": (72, None), "leonardo": (96, None)}
+
+
+def cluster_key(name):
+    """Map a Slurm ClusterName (or a host name) to a SEGMENT_WALL_H key, or None."""
+    n = (name or "").strip().lower()
+    for key, pats in (("jupiter", ("jupiter", "jpbo", "jureap")), ("leonardo", ("leonardo", "lrd")),
+                      ("mn5", ("mn5", "marenostrum", "glogin", "alogin")), ("ag", ("ag",)), ("ac", ("ac",))):
+        if any(n == p or n.startswith(p + "-") or n.startswith(p + "_") or (len(p) > 2 and p in n) for p in pats):
+            return key
+    return None
+
+
+def slurm_hours(t):
+    """Slurm time limit ([D-]HH:MM:SS, HH:MM:SS, MM:SS, MM, UNLIMITED) -> hours (float), None if unreadable."""
+    t = (t or "").strip()
+    if not t or t.upper() in ("UNLIMITED", "INFINITE", "NONE", "N/A"):
+        return None
+    days = 0
+    if "-" in t:
+        d, t = t.split("-", 1)
+        days = int(d)
+    parts = [int(x) for x in t.split(":")] if t else [0]
+    if len(parts) == 3:
+        h, m, s = parts
+    elif len(parts) == 2:
+        h, (m, s) = (0, parts) if days == 0 else (parts[0], (parts[1], 0))
+    else:
+        h, m, s = (0, parts[0], 0) if days == 0 else (parts[0], 0, 0)
+    return days * 24 + h + m / 60.0 + s / 3600.0
+
+
+def sbatch_time(job_file):
+    """The --time / -t of a job file's #SBATCH lines (last one wins, like sbatch), or None."""
+    val = None
+    with open(job_file) as fh:
+        for line in fh:
+            m = re.match(r"\s*#SBATCH\s+(?:--time[= ]\s*|-t\s*)(\S+)", line)
+            if m:
+                val = m.group(1)
+    return val
+
+
+def wall_verdict(cluster, time_limit, qos="", need_hours=None):
+    """(level, message): level ok | warn | unknown. Never refuses: the segment trains either way.
+    need_hours: compute the run still needs; a limit that covers it is ok even when shorter than the cluster allows."""
+    key = cluster_key(cluster)
+    hours = slurm_hours(time_limit)
+    if key is None or hours is None:
+        return "unknown", "segment wall not checked (cluster {!r}, time limit {!r})".format(cluster, time_limit)
+    want, cap = SEGMENT_WALL_H[key]
+    if key == "leonardo" and want > 24 and (qos or "").strip() and qos.strip() != "boost_qos_lprod":
+        want = 24
+    if cap is not None and hours > cap + 1e-6:
+        return "warn", ("segment wall {:.0f} h on {} is above the {} h cap (owner rule): set #SBATCH --time="
+                        "{:02d}:00:00".format(hours, key, cap, cap))
+    if hours + 1e-6 < want and need_hours is not None and need_hours <= hours + 1e-6:
+        return "ok", "segment wall {:.0f} h on {} covers the {:.1f} h the run still needs".format(hours, key, need_hours)
+    if hours + 1e-6 < want:
+        return "warn", ("segment wall {:.0f} h on {} is below the {} h the QOS allows: every segment end costs a "
+                        "queue gap (AG Nov 2026: 40 % of chain wall). Set #SBATCH --time={} in the job file; if the "
+                        "body caps steps per segment, raise that budget too (a longer --time alone changes "
+                        "nothing).".format(hours, key, want, "{}-{:02d}:00:00".format(want // 24, want % 24)
+                                           if want >= 24 else "{:02d}:00:00".format(want)))
+    return "ok", "segment wall {:.0f} h on {} (recommended {} h)".format(hours, key, want)
+
+
+def cmd_wall_check(a):
+    cluster = a.cluster or os.environ.get("CHAIN_CLUSTER") or os.environ.get("SLURM_CLUSTER_NAME") or ""
+    time_limit = a.time_limit if a.time_limit else (sbatch_time(a.job_file) if a.job_file else None)
+    need = a.need_hours
+    if need is None and os.environ.get("CHAIN_WALL_NEED_H"):
+        need = float(os.environ["CHAIN_WALL_NEED_H"])
+    level, msg = wall_verdict(cluster, time_limit, a.qos or "", need)
+    print("[chain] {}{}".format("WARNING: " if level == "warn" else "", msg),
+          file=sys.stderr if level == "warn" else sys.stdout)
+    if level == "warn" and a.root and os.path.isdir(a.root):
+        _log(a.root, "wall WARNING " + msg)
+    if level == "warn" and a.strict:
+        raise Refuse(msg)
+
+
 def cmd_log(a):
     _log(a.root, " ".join(a.text))
 
@@ -328,6 +414,16 @@ def main(argv=None):
     s.add_argument("--root", required=True)
     s.add_argument("--max-same-start", type=int, default=3,
                    help="stop when this many segments in a row started at the same step (default 3)")
+    s = sub.add_parser("wall-check", help="is the segment wall the longest the cluster allows (warning only)")
+    s.add_argument("--cluster", default=None, help="ag, ac, jupiter, mn5, leonardo (default: $CHAIN_CLUSTER, "
+                   "$SLURM_CLUSTER_NAME)")
+    s.add_argument("--time-limit", default=None, help="Slurm time limit, e.g. 12:00:00 or 2-00:00:00")
+    s.add_argument("--job-file", default=None, help="read the limit from this file's #SBATCH --time (login node)")
+    s.add_argument("--qos", default="")
+    s.add_argument("--need-hours", type=float, default=None,
+                   help="compute the run still needs (default $CHAIN_WALL_NEED_H); a limit covering it is ok")
+    s.add_argument("--root", default=None, help="chain root: a warning is also written to CHAIN.log")
+    s.add_argument("--strict", action="store_true", help="exit 3 on a warning (lint before submitting)")
     s = sub.add_parser("log", help="append a line to CHAIN.log")
     s.add_argument("--root", required=True)
     s.add_argument("text", nargs="+")
@@ -338,11 +434,11 @@ def main(argv=None):
     a = p.parse_args(argv)
     if not a.cmd:
         p.error("a command is required")
-    if hasattr(a, "root"):
+    if getattr(a, "root", None):
         a.root = os.path.abspath(a.root)
     try:
         {"init": cmd_init, "adopt": cmd_adopt, "resolve": cmd_resolve, "record": cmd_record,
-         "next-check": cmd_next_check, "log": cmd_log, "step": cmd_step, "status": cmd_status}[a.cmd](a)
+         "next-check": cmd_next_check, "wall-check": cmd_wall_check, "log": cmd_log, "step": cmd_step, "status": cmd_status}[a.cmd](a)
     except Refuse as e:
         sys.stderr.write("[chain] REFUSED: {}\n".format(e))
         if a.cmd in ("resolve", "record", "next-check") and os.path.isdir(getattr(a, "root", "")):
