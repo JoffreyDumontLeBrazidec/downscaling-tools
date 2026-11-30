@@ -192,3 +192,32 @@ chain_next_auto() {
     chain_next "$root"
   fi
 }
+
+# ── Read on export (30 Nov 2026, chain_reads.py, docs ledger 168 I1) ──────────────────────────────────────
+# When <root>/CHAIN.reads exists, the segment submits the pre-registered read, scoring and verdict jobs of each
+# listed step as soon as that step's export lands (afterok between stages, a record job writes <root>/VERDICT).
+# No CHAIN.reads: both calls return at once. Call AFTER chain_resolve (and chain_fence) and before srun:
+#   chain_reads_start "$CKPT_ROOT"   # one pass now (an export a killed segment left), then one every
+#                                    # CHAIN_READS_EVERY s (default 300) in the background; file stats only
+#   srun ...                         # training
+#   chain_reads_stop  "$CKPT_ROOT"   # stop the loop, one last pass
+# The loop is a background job of the body: a body that runs `srun ... &` and then a BARE `wait` waits for it for
+# ever; use `wait <srun pid>`, or call chain_reads_stop before the bare wait. A failed pass never stops training.
+chain_reads_start() {
+  local root="$1" every="${CHAIN_READS_EVERY:-300}"
+  [[ -f "$root/CHAIN.reads" ]] || return 0
+  "$CHAIN_PY" "$CHAIN_TOOLS/chain_reads.py" scan --root "$root" || true
+  ( trap 'kill $! 2>/dev/null; exit 0' TERM
+    while :; do sleep "$every" & wait $!
+      "$CHAIN_PY" "$CHAIN_TOOLS/chain_reads.py" scan --root "$root" --quiet || true; done ) &
+  CHAIN_READS_PID=$!
+  echo "[chain] read-on-export loop pid $CHAIN_READS_PID (every ${every} s, $root/CHAIN.reads)"
+}
+chain_reads_stop() {
+  local root="$1"
+  if [[ -n "${CHAIN_READS_PID:-}" ]]; then
+    kill "$CHAIN_READS_PID" 2>/dev/null || true; wait "$CHAIN_READS_PID" 2>/dev/null || true; fi
+  CHAIN_READS_PID=""
+  [[ -f "$root/CHAIN.reads" ]] || return 0
+  "$CHAIN_PY" "$CHAIN_TOOLS/chain_reads.py" scan --root "$root" || true
+}
