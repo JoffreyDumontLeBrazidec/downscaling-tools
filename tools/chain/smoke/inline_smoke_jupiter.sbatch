@@ -7,7 +7,7 @@
 #SBATCH --ntasks-per-node=4
 #SBATCH --gpus-per-node=4
 #SBATCH --cpus-per-task=16
-#SBATCH --time=02:00:00
+#SBATCH --time=02:15:00
 set -eo pipefail
 R=${1:?root} T=${2:?checkout}
 module load Stages/2025 GCCcore/.13.3.0 Python/3.12.3 >/dev/null 2>&1 || true

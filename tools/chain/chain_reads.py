@@ -57,7 +57,8 @@ allocation (SCREEN-TC on the training job's own GPUs, no read queue). Add to CHA
     "inline": {"steps": [500000],                        # default: every planned step
                "cmd": ["/abs/xset_inline_screen.sh", "{export}", "{step}", "{workdir}", "{tag}"],
                "budget_s": 5400,                          # pause only with at least this much wall left
-               "timeout_s": 6000,                         # hard limit of cmd (then fallback)
+               "timeout_s": 4200,                         # hard limit of cmd (then fallback)
+               "restart_margin_s": 900,                   # timeout_s + restart_margin_s <= budget_s (enforced)
                "quiet_s": 180,                            # no *.ckpt in the run folder younger than this
                "flag_file": "{workdir}/inline/FLAG",      # first line = the SCREEN FLAG line written by cmd
                "gpus": 32}                                # GPUs of the allocation, for the GH200-h line
@@ -100,8 +101,8 @@ DEFAULTS = {
     "sbatch_retry_wait_s": 30,
     "stale_claim_s": 3600,
 }
-INLINE_DEFAULTS = {"budget_s": 5400, "timeout_s": 6000, "quiet_s": 180, "flag_file": "{workdir}/inline/FLAG",
-                   "gpus": 0}
+INLINE_DEFAULTS = {"budget_s": 5400, "timeout_s": 4200, "restart_margin_s": 900, "quiet_s": 180,
+                   "flag_file": "{workdir}/inline/FLAG", "gpus": 0}
 INLINE_STATES = ("inline_pending", "inline_paused")
 
 
@@ -195,9 +196,12 @@ def _validate(reg, path):
         if "steps" in il and (not isinstance(il["steps"], list) or
                               any(s not in planned_steps(reg) for s in il["steps"])):
             raise Bad("{}: inline 'steps' must be planned steps".format(path))
-        for k in ("budget_s", "timeout_s", "quiet_s", "gpus"):
+        for k in ("budget_s", "timeout_s", "restart_margin_s", "quiet_s", "gpus"):
             if not isinstance(il[k], int) or il[k] < 0:
                 raise Bad("{}: inline '{}' must be a non-negative integer".format(path, k))
+        if il["timeout_s"] + il["restart_margin_s"] > il["budget_s"]:
+            raise Bad("{}: inline timeout_s {} + restart_margin_s {} > budget_s {}: a screen could still run when the "
+                      "wall arrives".format(path, il["timeout_s"], il["restart_margin_s"], il["budget_s"]))
 
 
 def planned_steps(reg):
@@ -557,7 +561,14 @@ def _inline_pass(root, reg, step, m, quiet):
     try:
         os.kill(pid, signal.SIGTERM)
     except OSError as e:
-        _log(root, "step {} inline: kill {} failed ({}); training goes on, pause file stays".format(step, pid, e))
+        # no stale pause file: a later real crash of training must not be read as a pause and relaunched
+        try:
+            os.unlink(_pause_file(root, job))
+        except OSError:
+            pass
+        m.update({"state": "inline_pending", "pause_t": None, "kill_failed": str(e)})
+        _write_mark(root, step, m)
+        _log(root, "step {} inline: kill {} failed ({}); pause removed, step pending again".format(step, pid, e))
     return True
 
 

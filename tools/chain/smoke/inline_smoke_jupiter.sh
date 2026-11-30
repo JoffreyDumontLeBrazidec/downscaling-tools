@@ -7,6 +7,9 @@
 # REAL: GL512 450k EMA-2000 drawn by xset_inline_screen.sh on 2 cyclone dates x 5 members x 6 leads, one date per node
 # (~20 min, ~5 GH200-h), scored and read in the allocation. Acceptance: its tc_members.csv equals the standard kit's
 # GL512_450k row (members 1-5, same dates, same seeds) within 1e-3 (xset_inline_accept.py).
+# SCOPE (review 30 Nov 10:18 UTC): this smoke licenses FINAL-export use only (e.g. FS-242 g1e4 500k). Mid-chain use needs
+# a second smoke with the REAL trainer (GPU memory freed after SIGTERM, MLflow run re-attached, step continuity, one
+# writer), on the owner's word, before any paper chain.
 set -euo pipefail
 S=${INLINE_SMOKE_DIR:-/e/data1/jureap-data/ecmwf/users/jdumont/agent-work/20261130-inline-screen}
 T=$S/downscaling-tools                  # checkout of the PR branch (clean, pushed)
@@ -40,7 +43,7 @@ PY
  "export": "inference-ema2000-anemoi-by_step-epoch_449-step_{step06}.ckpt",
  "stages": [{"name": "fallback", "wrap": "echo inline fallback for {step} > {workdir}/FALLBACK_RAN",
              "sbatch": ["--account=gkpdm", "--partition=booster", "--nodes=1", "--time=00:05:00"]}],
- "inline": {"steps": [450000], "budget_s": 3000, "timeout_s": 4500, "quiet_s": 60, "gpus": 8,
+ "inline": {"steps": [450000], "budget_s": 5400, "timeout_s": 4200, "restart_margin_s": 900, "quiet_s": 60, "gpus": 8,
             "cmd": ["/usr/bin/env", "XSET_SCREEN_DATES=$D",
                     "$T/kits/20261116-extremes-set/jupiter/xset_inline_screen.sh",
                     "GL512", "INLSMK", "{step}", "{export}", "{workdir}", "GL512_450k"]}}

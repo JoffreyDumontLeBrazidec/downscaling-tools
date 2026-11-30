@@ -267,3 +267,7 @@ first srun. Failure or timeout: `NO FLAG ...` line and the ordinary stages as fa
 pause_t, flag_t, inline_s and gpu_h. Refused (ordinary stages) on overlap and pool chains. Screen command for the
 36 to 9 km lane: `kits/20261116-extremes-set/jupiter/xset_inline_screen.sh` (Jupiter only in v1); acceptance against the
 standard kit: `xset_inline_accept.py`; smoke: `smoke/inline_smoke_jupiter.sh`. Tests: `tests/test_inline.py`.
+`timeout_s + restart_margin_s <= budget_s` is enforced. A failed SIGTERM leaves no pause file (the step goes back to
+pending), so a later real crash is never relaunched by the loop. SCOPE: the toy-trainer smoke licenses use at a chain's
+FINAL export only; mid-chain use needs a second smoke with the real trainer (GPU memory freed, MLflow re-attached, step
+continuity, one writer), on the owner's word, before any paper chain.

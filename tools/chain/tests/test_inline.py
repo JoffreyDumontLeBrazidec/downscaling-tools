@@ -24,7 +24,7 @@ FAST = dict(CHAIN_READS_EVERY="1", TOY_STEP_S="0.02", TOY_EXPORT_EVERY="100")
 
 def _register(root, **inline_over):
     il = {"steps": [200], "cmd": [str(CMD), "{workdir}", "{step}", "{export}"], "budget_s": 600,
-          "timeout_s": 60, "quiet_s": 0, "gpus": 32}
+          "timeout_s": 60, "restart_margin_s": 60, "quiet_s": 0, "gpus": 32}
     il.update(inline_over)
     reg = tr._register(root, steps=[200], min_age_s=0)
     reg["inline"] = il
@@ -171,3 +171,33 @@ def test_kill_guard(tmp_path, monkeypatch):
     t = time.time() - 600
     os.utime(str(run / "anemoi-by_step-epoch_000-step_000300.ckpt"), (t, t))
     assert chain_reads.resumable_ready(str(root), reg, 200) == (True, "")
+
+
+def test_timeout_plus_margin_must_fit_budget(tmp_path):
+    root = _init(tmp_path)
+    _register(root, budget_s=600, timeout_s=600, restart_margin_s=60)
+    with pytest.raises(chain_reads.Bad, match="restart_margin_s"):
+        chain_reads.load(str(root))
+    _register(root, budget_s=600, timeout_s=540, restart_margin_s=60)
+    assert chain_reads.load(str(root))["inline"]["timeout_s"] == 540
+    (root / "CHAIN.reads").write_text(json.dumps(dict(json.loads((root / "CHAIN.reads").read_text()),
+                                                      inline={"cmd": [str(CMD)]})))
+    il = chain_reads.load(str(root))["inline"]  # defaults are consistent
+    assert il["timeout_s"] + il["restart_margin_s"] <= il["budget_s"]
+
+
+def test_failed_kill_leaves_no_pause(tmp_path, monkeypatch):
+    root = _init(tmp_path)
+    _register(root)
+    tr._export(root, 200)
+    reg = chain_reads.load(str(root))
+    monkeypatch.setenv("SLURM_JOB_ID", "77")
+    monkeypatch.setenv("CHAIN_READS_END_EPOCH", _wall(36000))
+    monkeypatch.setattr(chain_reads, "resumable_ready", lambda *a, **k: (True, ""))
+    (root / ".chain_reads").mkdir(exist_ok=True)
+    (root / ".chain_reads" / "train_77.pid").write_text("999999999\n")  # no such process: kill fails
+    chain_reads.scan(str(root))
+    m = json.loads((root / ".chain_reads" / "step_200").read_text())
+    assert m["state"] == "inline_pending" and "kill_failed" in m
+    assert not (root / ".chain_reads" / "pause_77").exists()
+    assert not chain_reads.was_paused(str(root))
