@@ -30,6 +30,16 @@ def test_wall_verdict(cluster, t, qos, level):
     assert chain_state.wall_verdict(cluster, t, qos)[0] == level
 
 
+def test_short_arm_that_fits_is_ok(tmp_path, monkeypatch):
+    assert chain_state.wall_verdict("ag", "14:00:00", "ng", need_hours=13.5)[0] == "ok"
+    assert chain_state.wall_verdict("ag", "14:00:00", "ng", need_hours=20)[0] == "warn"
+    assert chain_state.wall_verdict("jupiter", "1-00:00:00", "", need_hours=5)[0] == "warn"   # the cap still holds
+    assert chain_state.main(["wall-check", "--cluster", "ag", "--time-limit", "14:00:00", "--need-hours", "10",
+                             "--strict"]) == 0
+    monkeypatch.setenv("CHAIN_WALL_NEED_H", "10")
+    assert chain_state.main(["wall-check", "--cluster", "ag", "--time-limit", "14:00:00", "--strict"]) == 0
+
+
 def test_job_file_time_and_strict(tmp_path):
     job = tmp_path / "seg.sbatch"
     job.write_text("#!/bin/bash\n#SBATCH --qos=ng\n#SBATCH --time=12:00:00\nexec true\n")
@@ -47,13 +57,15 @@ def slurm(tmp_path):
     return d
 
 
-@pytest.mark.parametrize("cluster,tl,warned", [("ag", "12:00:00", True), ("ag", "2-00:00:00", False),
-                                               ("jupiter", "12:00:00", False)])
-def test_chain_next_logs_short_wall(tmp_path, slurm, cluster, tl, warned):
+@pytest.mark.parametrize("cluster,tl,sps,warned", [("ag", "12:00:00", "", True), ("ag", "2-00:00:00", "", False),
+                                                   ("jupiter", "12:00:00", "", False),
+                                                   ("ag", "12:00:00", "2.4", False),       # 2000 steps x 2.4 s fits
+                                                   ("ag", "00:30:00", "2.4", True)])      # 1.3 h does not
+def test_chain_next_logs_short_wall(tmp_path, slurm, cluster, tl, sps, warned):
     root = tmp_path / "chain"
     chain_state.main(["init", "--root", str(root)])
     _submit(slurm, root, 2000)
-    ran = _drain(slurm, SLURM_CLUSTER_NAME=cluster, FAKE_TIMELIMIT=tl)
+    ran = _drain(slurm, SLURM_CLUSTER_NAME=cluster, FAKE_TIMELIMIT=tl, CHAIN_SEC_PER_STEP=sps)
     assert all(rc == 0 for rc in ran.values()) and len(ran) == 3   # the warning never stops the chain
     log = (root / "CHAIN.log").read_text()
     assert ("wall WARNING" in log) == warned

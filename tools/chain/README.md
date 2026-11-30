@@ -202,7 +202,8 @@ longest segment the QOS allows:
 | Leonardo | `boost_qos_lprod` (4 d) | `--time=4-00:00:00` (`normal`: 24 h) |
 
 `chain_next` and `chain_next_overlap` call `chain_wall_check`: a shorter (or, on Jupiter, longer) limit prints a
-WARNING and writes `wall WARNING ...` to `CHAIN.log`; it never stops the segment. Cluster from `$CHAIN_CLUSTER`, else
+WARNING and writes `wall WARNING ...` to `CHAIN.log`; it never stops the segment. A limit that covers what the run still needs is fine: set `CHAIN_SEC_PER_STEP=<s>` in
+the job file (need = steps left x s/step) or pass `--need-hours`. Cluster from `$CHAIN_CLUSTER`, else
 `$SLURM_CLUSTER_NAME` (empty on login nodes). Lint a job file before submitting:
 
 ```bash
@@ -216,7 +217,7 @@ the same `afterany`. A job held by a dependency earns no queue age, so this cost
 
 ## Tests
 
-`python -m pytest tools/chain` (25 tests, about 40 s on CPU; `tests/test_store_guard.py` covers the store guard): the resolver's decision table on synthetic
+`python -m pytest tools/chain` (91 tests, one needs pytorch_lightning; about 40 s on CPU; `tests/test_store_guard.py` covers the store guard): the resolver's decision table on synthetic
 checkpoints, and an end-to-end chain through `tests/toy_job.sh` around a tiny Lightning trainer with anemoi's
 start semantics: refuse without a manifest, fresh from a donor, resume with the same job file, `done`, the
 guard stopping a weights-only resume, and the 2026-10-09 failure (a segment starting from the donor) stopped

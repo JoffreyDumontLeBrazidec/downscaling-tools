@@ -335,8 +335,9 @@ def sbatch_time(job_file):
     return val
 
 
-def wall_verdict(cluster, time_limit, qos=""):
-    """(level, message): level ok | warn | unknown. Never refuses: the segment trains either way."""
+def wall_verdict(cluster, time_limit, qos="", need_hours=None):
+    """(level, message): level ok | warn | unknown. Never refuses: the segment trains either way.
+    need_hours: compute the run still needs; a limit that covers it is ok even when shorter than the cluster allows."""
     key = cluster_key(cluster)
     hours = slurm_hours(time_limit)
     if key is None or hours is None:
@@ -347,6 +348,8 @@ def wall_verdict(cluster, time_limit, qos=""):
     if cap is not None and hours > cap + 1e-6:
         return "warn", ("segment wall {:.0f} h on {} is above the {} h cap (owner rule): set #SBATCH --time="
                         "{:02d}:00:00".format(hours, key, cap, cap))
+    if hours + 1e-6 < want and need_hours is not None and need_hours <= hours + 1e-6:
+        return "ok", "segment wall {:.0f} h on {} covers the {:.1f} h the run still needs".format(hours, key, need_hours)
     if hours + 1e-6 < want:
         return "warn", ("segment wall {:.0f} h on {} is below the {} h the QOS allows: every segment end costs a "
                         "queue gap (AG Nov 2026: 40 % of chain wall). Set #SBATCH --time={} in the job file; if the "
@@ -359,7 +362,10 @@ def wall_verdict(cluster, time_limit, qos=""):
 def cmd_wall_check(a):
     cluster = a.cluster or os.environ.get("CHAIN_CLUSTER") or os.environ.get("SLURM_CLUSTER_NAME") or ""
     time_limit = a.time_limit if a.time_limit else (sbatch_time(a.job_file) if a.job_file else None)
-    level, msg = wall_verdict(cluster, time_limit, a.qos or "")
+    need = a.need_hours
+    if need is None and os.environ.get("CHAIN_WALL_NEED_H"):
+        need = float(os.environ["CHAIN_WALL_NEED_H"])
+    level, msg = wall_verdict(cluster, time_limit, a.qos or "", need)
     print("[chain] {}{}".format("WARNING: " if level == "warn" else "", msg),
           file=sys.stderr if level == "warn" else sys.stdout)
     if level == "warn" and a.root and os.path.isdir(a.root):
@@ -414,6 +420,8 @@ def main(argv=None):
     s.add_argument("--time-limit", default=None, help="Slurm time limit, e.g. 12:00:00 or 2-00:00:00")
     s.add_argument("--job-file", default=None, help="read the limit from this file's #SBATCH --time (login node)")
     s.add_argument("--qos", default="")
+    s.add_argument("--need-hours", type=float, default=None,
+                   help="compute the run still needs (default $CHAIN_WALL_NEED_H); a limit covering it is ok")
     s.add_argument("--root", default=None, help="chain root: a warning is also written to CHAIN.log")
     s.add_argument("--strict", action="store_true", help="exit 3 on a warning (lint before submitting)")
     s = sub.add_parser("log", help="append a line to CHAIN.log")
