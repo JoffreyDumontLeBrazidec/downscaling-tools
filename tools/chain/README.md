@@ -191,10 +191,10 @@ with a min writer age (e.g. `0 21600` on a 24 h segment). Pool chains have the f
 ## Smokes on the debug QOS (`smoke_qos.py`, 30 Nov 2026)
 
 Every smoke goes on the debug QOS of its cluster, and no chain waits (`afterok`) on a smoke in the normal QOS.
-Why: on the debug QOS a smoke starts at once (AG `dg` n=83 median 0.0 h, Leonardo `boost_qos_dbg` n=177 median
-0.0 h, MN5 `acc_debug` 4 of 4 within 5 s); on the normal QOS a job of 1 h or less waits a median of 3.3 h on AG
-and 5.8 h on MN5, and on MN5 a job held by a dependency earns no queue age (Muon chain 49420556 lost 2.4 days
-behind its `acc_ehpc` smoke 49420555, which waited 57 h). Evidence: docs `epics/misc/20261130_decision_rate.md`.
+Why (GPU jobs named *smoke*, sacct 10-30 Nov): median wait on the normal QOS AG `ng` 2.1 h (n=24), MN5 `acc_ehpc`
+2.6 h (n=7, max 57 h); on the debug QOS AG `dg` 0.2 h (n=36), MN5 `acc_debug` 0.0 h (n=2), Leonardo
+`boost_qos_dbg` 0.0 h (n=17). On MN5 a job held by a dependency earns no queue age (Muon chain 49420556 lost 2.4
+days behind its `acc_ehpc` smoke 49420555). Evidence: docs `epics/misc/20261130_decision_rate.md` s13.
 
 ```bash
 mapfile -t dbg < <(python3 smoke_qos.py flags --cluster mn5 --nodes 2 --time 01:30:00)   # exit 1: does not fit
@@ -215,9 +215,11 @@ Limits read with `sacctmgr show qos` on 30 Nov 2026:
 | Jupiter | none known | - | - | - |
 
 A smoke that does not fit (longer, wider, or a wave of arms on MN5 where only one debug job may be queued): cut it to
-the debug wall (fewer steps; the smoke tests start-up, memory and the first checkpoint, not the rate), run several
+the debug wall (fewer steps; it must still cover start-up, memory, the first checkpoint write, the first validation
+pass and one resume; it does not measure the rate), run several
 arms one after the other inside one debug job, or submit the chain FREE (no dependency) and stop it with
-`CHAIN.stop` if the smoke fails. Never self-submit chain segments from `acc_debug` (MaxSubmitPU 1, see above).
+`CHAIN.stop` if the smoke fails. A smoke that stays off the debug QOS passes the docs launch lint only with
+`check_launch.py --kind smoke --waive S16="<reason>"`. Never self-submit chain segments from `acc_debug` (MaxSubmitPU 1, see above).
 
 ## Tests
 

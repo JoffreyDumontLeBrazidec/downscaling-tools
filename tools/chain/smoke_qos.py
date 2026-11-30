@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Smokes on the debug QOS, and no chain gated on a smoke in the normal QOS (launch skill step 16, 30 Nov 2026).
 
-Why (docs `epics/misc/20261130_decision_rate.md`, s3 and s9): 258 of 4,098 GPU jobs since 15 Sep failed in their
-first 15 minutes. A smoke on the debug QOS starts at once (AG dg n=83 median 0.0 h; Leonardo boost_qos_dbg n=177
-median 0.0 h; MN5 acc_debug 4 of 4 within 5 s); on the normal QOS a job of 1 h or less waits a median of 3.3 h
-on AG and 5.8 h on MN5. On MN5 a job held by a dependency earns no queue age: the Muon chain 49420556 lost 2.4 days
-behind its afterok smoke 49420555, which itself waited 57 h in acc_ehpc.
+Why (docs `epics/misc/20261130_decision_rate.md` s13; GPU jobs named *smoke*, sacct 10-30 Nov): median wait on the
+normal QOS AG ng 2.1 h (n=24), MN5 acc_ehpc 2.6 h (n=7, max 57 h); on the debug QOS AG dg 0.2 h (n=36), MN5
+acc_debug 0.0 h (n=2), Leonardo boost_qos_dbg 0.0 h (n=17). On MN5 a job held by a dependency earns no queue age:
+the Muon chain 49420556 lost 2.4 days behind its acc_ehpc smoke 49420555, which itself waited 57 h.
 
     smoke_qos.py flags --cluster C [--nodes N] [--time HH:MM:SS]
         Prints the sbatch arguments that put a smoke on C's debug QOS (one per line, for `mapfile`).
