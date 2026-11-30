@@ -148,7 +148,8 @@ def test_chain_submits_reads_and_writes_verdicts(tmp_path, slurm):
         elif " score " in d["command"] or "verdict" in d["command"] and "chain_reads.py" not in d["command"]:
             assert d["dependency"] == "afterok:{}".format(j - 1) and "--kill-on-invalid-dep=yes" in d["opts"]
         else:
-            assert d["dependency"] == "afterany:{}".format(j - 1) and "--kill-on-invalid-dep=no" in d["opts"]
+            assert d["dependency"] == "afterany:{}:{}:{}".format(j - 3, j - 2, j - 1)
+            assert "--kill-on-invalid-dep=no" in d["opts"]
             assert "--partition=cpu" in d["opts"]  # record job takes the last stage's options
     stages = (root / "reads" / "step_1000" / "stages.txt").read_text()
     assert "export=" + str(root / "run1" / "inference-ema2000-anemoi-by_step-epoch_000-step_001000.ckpt") in stages
@@ -275,3 +276,33 @@ def test_background_loop_submits_during_training(tmp_path, slurm):
     import calendar
     t_sub = calendar.timegm(time.strptime(sub[0].split()[0], "%Y-%m-%dT%H:%M:%SZ"))
     assert t_sub <= end + 1
+
+
+def test_parallel_stages_with_after(tmp_path, slurm, monkeypatch):
+    """Two independent reads ("after": []) run side by side; the score waits for both; record waits for all."""
+    root = tmp_path / "chain"
+    chain_state.main(["init", "--root", str(root)])
+    _register(root, steps=[1000], stages=[
+        {"name": "p1", "job": str(STAGE), "args": ["p1", "{workdir}", "{step}"]},
+        {"name": "p2", "job": str(STAGE), "args": ["p2", "{workdir}", "{step}"], "after": []},
+        {"name": "verdict", "job": str(STAGE), "args": ["verdict", "{workdir}", "{step}"], "after": ["p1", "p2"]},
+    ])
+    _export(root, 1000)
+    for k, v in _env(slurm).items():
+        monkeypatch.setenv(k, v)
+    assert chain_reads.scan(str(root)) == [1000]
+    jobs = _jobs(slurm)
+    ids = sorted(jobs)
+    assert [jobs[i]["dependency"] for i in ids] == [
+        "", "", "afterok:{}:{}".format(ids[0], ids[1]), "afterany:{}:{}:{}".format(ids[0], ids[1], ids[2])]
+    ran = _drain(slurm)
+    assert set(ran.values()) == {"COMPLETED"}
+    assert "step=1000 VERDICT toy step 1000: PASS" in (root / "VERDICT").read_text()
+
+
+def test_after_must_name_earlier_stages(tmp_path, capsys):
+    root = tmp_path / "chain"
+    chain_state.main(["init", "--root", str(root)])
+    _register(root, stages=[{"name": "a", "wrap": "echo", "after": ["b"]}, {"name": "b", "wrap": "echo"}])
+    assert chain_reads.main(["check", "--root", str(root)]) == 3
+    assert "EARLIER stages" in capsys.readouterr().out
