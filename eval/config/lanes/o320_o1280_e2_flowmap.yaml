@@ -29,7 +29,7 @@ base: o320_o1280
 
 allowed_hosts:
   prepare: [jupiter, atos_ag]
-  predict: [jupiter, atos_ag]
+  predict: [jupiter, atos_ag, leonardo_box]
   run: []
   evaluate: [jupiter, atos_ac, atos_ag]
   scoreboard: [atos_ac]

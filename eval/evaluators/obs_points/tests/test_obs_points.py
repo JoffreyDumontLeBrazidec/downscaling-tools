@@ -212,6 +212,10 @@ def test_run_writes_tables(two_runs):
     assert prov["competitor_rows"]["input"].startswith("single field")
     assert any("single-input" in w or "ONE input" in w for w in prov["warnings"])
     assert any("single field" in w for w in meta["warnings"])
+    # review 30 Nov 2026: single-input draws are flagged in every table, not only in the log
+    assert meta["ensemble_score_valid"] is False
+    assert not pd.read_csv(out / "summary.csv").ensemble_score_valid.any()
+    assert not pd.read_csv(out / "paired.csv").ensemble_score_valid.any()
     assert prov["date_spacing"]["n_dates"] == 3 and not prov["date_spacing"]["consecutive"]
     assert "Provenance" in md and "Verifying field: station observations" in md
 
@@ -267,6 +271,7 @@ def test_input_and_truth_ensembles_are_scored_as_ensembles(tmp_path):
     assert prov["ensemble_construction"].startswith("one draw per input member")
     assert prov["competitor_rows"]["input"].startswith("ensemble") and prov["competitor_rows"]["truth"].startswith("ensemble")
     assert not any("single-input" in w for w in prov["warnings"])
+    assert meta["ensemble_score_valid"] is True
     md = (out / "summary.md").read_text()
     assert "input (ensemble)" in md and "truth (ensemble)" in md and "hres (single field)" in md
     # the lapse variant applies the O320 height to every input member
