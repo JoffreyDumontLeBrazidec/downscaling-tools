@@ -63,8 +63,9 @@ def spread_baseline_rows(vals: dict, spec: dict, *, non_negative: bool = False) 
 
     - ``inflate``: {row: [k, ...]} -> row ``<row>_x<k>`` = ensemble mean + k * (members - mean); the mean and
       so the ensemble-mean RMSE are those of ``row``, only the spread changes (k = 1 is the row itself);
-    - ``swap``: true -> ``model_mean_input_spread`` = model mean + input anomalies (the model's accuracy with
-      the input's spread) and ``input_mean_model_spread`` = input mean + model anomalies (the reverse).
+    - ``swap``: [[mean_row, spread_row], ...] -> row ``<mean_row>_mean_<spread_row>_spread`` = mean of the first
+      row + member anomalies of the second (one row's accuracy with the other's spread). ``true`` stands for
+      [["model", "input"], ["input", "model"]].
 
     Returns (rows, parents): the new rows and, per new row, the rows it is built from (its station set is the
     intersection of theirs). Non-negative variables are clipped at 0, which moves the mean slightly."""
@@ -85,11 +86,10 @@ def spread_baseline_rows(vals: dict, spec: dict, *, non_negative: bool = False) 
         mean = x.mean(0)
         for k in factors:
             add(f"{row}_x{float(k):g}", mean + float(k) * (x - mean), (row,))
-    if spec.get("swap"):
-        xm, xi = ens("model"), ens("input")
-        if xm is not None and xi is not None:
-            add("model_mean_input_spread", xm.mean(0) + (xi - xi.mean(0)), ("model", "input"))
-            add("input_mean_model_spread", xi.mean(0) + (xm - xm.mean(0)), ("input", "model"))
+    for a, b in spec.get("swap") or ():
+        xa, xb = ens(a), ens(b)
+        if xa is not None and xb is not None:
+            add(f"{a}_mean_{b}_spread", xa.mean(0) + (xb - xb.mean(0)), (a, b))
     return out, parents
 
 
@@ -514,7 +514,12 @@ def resolve_spread_baselines(spec) -> dict:
         raise ValueError(f"obs_points: spread_baselines.inflate rows are model, input, truth, not {sorted(bad)}")
     if any(k <= 0 for ks in inflate.values() for k in ks):
         raise ValueError("obs_points: spread_baselines.inflate factors must be positive")
-    return {"inflate": inflate, "swap": bool(spec.get("swap", False))}
+    swap = spec.get("swap") or ()
+    swap = (("model", "input"), ("input", "model")) if swap is True else tuple((str(a), str(b)) for a, b in swap)
+    bad = {r for pair in swap for r in pair} - {"model", "input", "truth"}
+    if bad or any(a == b for a, b in swap):
+        raise ValueError(f"obs_points: spread_baselines.swap pairs two different rows of model, input, truth: {swap}")
+    return {"inflate": inflate, "swap": swap}
 
 
 def resolve_config(eval_config: dict) -> dict:
@@ -565,7 +570,7 @@ def resolve_config(eval_config: dict) -> dict:
         "dates": [str(d) for d in eval_config.get("dates", [])],
         "steps": [int(s) for s in eval_config.get("steps", [])],
         # opt-in spread baselines (spread_baseline_rows): {"inflate": {"input": [1.25, 1.5], "model": [0.8]},
-        # "swap": true}; extra rows of kind BASELINE_KIND in every table. Default: none
+        # "swap": [["truth", "model"]] or true}; extra rows of kind BASELINE_KIND in every table. Default: none
         "spread_baselines": resolve_spread_baselines(eval_config.get("spread_baselines")),
     }
 

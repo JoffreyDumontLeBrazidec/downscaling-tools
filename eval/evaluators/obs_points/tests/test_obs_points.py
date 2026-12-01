@@ -1003,7 +1003,8 @@ def test_spread_baseline_rows_keep_the_mean_and_scale_the_spread():
     rng = np.random.default_rng(3)
     vals = {"model": 5.0 + rng.standard_normal((6, 200)), "input": 4.0 + 2.0 * rng.standard_normal((4, 200)),
             "truth": rng.standard_normal(200)}
-    spec = {"inflate": {"input": (1.5,), "model": (0.5,), "truth": (2.0,)}, "swap": True}
+    spec = {"inflate": {"input": (1.5,), "model": (0.5,), "truth": (2.0,)},
+            "swap": (("model", "input"), ("input", "model"), ("truth", "model"))}
     rows, parents = spread_baseline_rows(vals, spec)
     assert set(rows) == {"input_x1.5", "model_x0.5", "model_mean_input_spread", "input_mean_model_spread"}
     assert np.allclose(rows["input_x1.5"].mean(0), vals["input"].mean(0))
