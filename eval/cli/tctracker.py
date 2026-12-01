@@ -41,6 +41,8 @@ def register(subparsers) -> argparse.ArgumentParser:
     p.add_argument("--vorticity", choices=("true", "false"), default=None, help="Whether tctracker reads vorticity (tctracker -v).")
     p.add_argument("--model-keyword", default=None, help="Value exported as model_keyword before tctracker runs.")
     p.add_argument("--module", default=None, help="Environment module to load before tctracker runs (default: tctracker).")
+    p.add_argument("--tracker-script", default=None, help="Run this tctracker.sh (patched copy that reads msl/10u/10v from $SFC_GRIB) instead of the module's tctracker.")
+    p.add_argument("--surface-grib", default=None, help="Template of a local GRIB with msl/10u/10v for every step incl. step 0, keys {date} {member} {mem3}; exported as SFC_GRIB (no FDB, docs 4 km note s18.55).")
     p.add_argument("--overwrite", action="store_true", default=False, help="Re-run targets even if their tar already exists.")
     p.add_argument("--verify-only", action="store_true", default=False, help="Only verify existing tars and manifests; do not run tctracker.")
     p.add_argument("--parse-only", action="store_true", default=False, help="Only parse existing tracks; do not run tctracker.")

@@ -49,6 +49,11 @@ class TCTrackerConfig:
     model_keyword: str = ""
     module: str = "tctracker"
     overwrite: bool = False
+    # File-input route (no FDB): patched tctracker.sh that reads msl/10u/10v from
+    # SFC_GRIB when set (docs 4 km note s18.55). Template keys: {date}, {member}, {mem3}.
+    tracker_script: str = ""
+    surface_grib: str = ""
+    read_buffer_bytes: int = 536870912
 
     @property
     def tars_dir(self) -> Path:
@@ -150,6 +155,8 @@ def build_config(args: Any, lane_config: dict[str, Any], host_config: dict[str, 
         model_keyword=str(getattr(args, "model_keyword", None) if getattr(args, "model_keyword", None) is not None else cfg.get("model_keyword", "")),
         module=str(getattr(args, "module", None) or cfg.get("module", "tctracker")),
         overwrite=bool(getattr(args, "overwrite", False)),
+        tracker_script=str(getattr(args, "tracker_script", None) or cfg.get("tracker_script", "")),
+        surface_grib=str(getattr(args, "surface_grib", None) or cfg.get("surface_grib", "")),
     )
 
 
@@ -157,9 +164,15 @@ def default_output_dir(host_config: dict[str, Any], lane: str, lane_config: dict
     return Path(host_config["scratch_root"]) / "eval" / _lane_short_name(lane, lane_config) / "tctracker" / expver
 
 
+def surface_grib_path(config: TCTrackerConfig, target: TCTrackerTarget) -> str:
+    if not config.surface_grib:
+        return ""
+    return config.surface_grib.format(date=target.date, member=target.member, mem3=f"{target.member:03d}")
+
+
 def build_tctracker_command(config: TCTrackerConfig, target: TCTrackerTarget) -> list[str]:
     return [
-        "tctracker",
+        config.tracker_script or "tctracker",
         "-v", str(config.vorticity).lower(),
         "-g", "true",
         "-r", str(config.grid),
@@ -257,8 +270,12 @@ def run_one(config: TCTrackerConfig, target: TCTrackerTarget) -> str:
     shell = " && ".join([
         f"module load {shlex.quote(config.module)} >/dev/null 2>&1",
         f"export model_keyword={shlex.quote(config.model_keyword)}",
+        f"export MARS_READANY_BUFFER_SIZE={int(config.read_buffer_bytes)}",
+        *( [f"export SFC_GRIB={shlex.quote(surface_grib_path(config, target))}"] if config.surface_grib else ["unset SFC_GRIB"] ),
         " ".join(shlex.quote(part) for part in cmd),
     ])
+    if config.surface_grib and not Path(surface_grib_path(config, target)).exists():
+        raise RuntimeError(f"surface GRIB missing for {target.tag}: {surface_grib_path(config, target)}")
     with target.log_path.open("w", encoding="utf-8") as log:
         proc = subprocess.run(["bash", "-lc", shell], stdout=log, stderr=subprocess.STDOUT, check=False)
     end = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -496,6 +513,10 @@ def render_slurm_script(config: TCTrackerConfig, code_root: str, venv_activate: 
     ]
     if config.overwrite:
         cmd.append("--overwrite")
+    if config.tracker_script:
+        cmd += ["--tracker-script", config.tracker_script]
+    if config.surface_grib:
+        cmd += ["--surface-grib", config.surface_grib]
     return "\n".join([
         "#!/bin/bash",
         f"#SBATCH --job-name=tctracker-{config.expver}",
