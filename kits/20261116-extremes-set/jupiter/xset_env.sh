@@ -24,4 +24,6 @@ export SLURM_GPUS_PER_NODE=${SLURM_GPUS_PER_NODE:-4} SLURM_NNODES=${SLURM_NNODES
 export TRITON_CACHE_DIR=/e/data1/jureap-data/ecmwf/users/jdumont/.cache/triton
 export CUDA_CACHE_PATH=/e/data1/jureap-data/ecmwf/users/jdumont/.cache/nv_compute
 export PYTHONPATH="$DATASETS_REPO/src:$CODE_ROOT/training/src:$CODE_ROOT/models/src:$CODE_ROOT/graphs/src"
-mkdir -p "$OUTPUT" "/tmp/$USER/hydra"
+mkdir -p "$OUTPUT"
+# a full login-node /tmp (jpbl-s01-02, 2 Dec 2026) must not block a submit: fall back to project space
+if ! mkdir -p "/tmp/$USER/hydra" 2>/dev/null; then export TMPDIR=/e/data1/jureap-data/ecmwf/users/jdumont/tmp_fallback; mkdir -p "$TMPDIR/$USER/hydra"; echo "[env] /tmp not writable on $(hostname -s): TMPDIR=$TMPDIR"; fi
