@@ -232,8 +232,13 @@ def tp_distribution_page(runs: dict[str, Path], out_stem: Path, *, steps, box_ed
                 meta["target"] = COPIED_TARGET_NOTE
     ref = dists["__truth"] if not dists["__truth"].empty else next(iter(dists.values()))
     q995 = ref.quantile(99.5)
-    xmax = max([5.0, ref.quantile(99.95)] + [v.quantile(99.95) for k, v in dists.items()
-                                             if not k.startswith("__") and not v.empty])
+    # Wet tail runs to the largest value of any curve (owner 2 Dec 2026: "why do we stop at 90mm?"); the 99.95th
+    # percentile used before hid the top 0.05 % of values, the heavy-rain tail the page is read for.
+    xmax = max([5.0] + [min(v.max, float(v.EDGES[-1])) for v in dists.values() if not v.empty])
+    np.savez_compressed(f"{out_stem}_counts.npz", edges=StreamingDist.EDGES,
+                        **{f"counts_{k.strip('_')}": v.counts for k, v in dists.items() if not v.empty},
+                        **{f"n_{k.strip('_')}": v.n for k, v in dists.items() if not v.empty},
+                        **{f"max_{k.strip('_')}": v.max for k, v in dists.items() if not v.empty})
     with eval_style():
         fig, axes = plt.subplots(1, 2, figsize=(12, 4.8), constrained_layout=True)
         for ax, title, xlim in ((axes[0], "Overall distribution", (0.0, max(2.0, q995))),
