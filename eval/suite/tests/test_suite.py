@@ -288,3 +288,18 @@ def test_copied_target_is_refused(tmp_path):
                     "y_pred": (("ensemble_member", "grid_point_hres", "var"), yy + 1)}).to_netcdf(
             d / "predictions_20240901_step024.nc")
         assert target_is_copied(d) is copied
+
+
+def test_copied_truth_row_is_dropped_from_scores_page():
+    """Page 06: a target row with several members and zero spread is a copied single forecast and is refused."""
+    import pandas as pd
+
+    from eval.suite.pages import truth_row_is_copied
+
+    base = [dict(row=r, var="2t", variant="raw", region="all", radius_km=0, lead=l, members=10,
+                 spread=0.0 if r == "truth" else 0.8, fcrps=0.5) for r in ("model", "input", "truth") for l in (24, 48)]
+    assert truth_row_is_copied(pd.DataFrame(base))
+    real = [dict(b, spread=0.6) for b in base]
+    assert not truth_row_is_copied(pd.DataFrame(real))
+    single = [dict(b, members=1) for b in base]
+    assert not truth_row_is_copied(pd.DataFrame(single))

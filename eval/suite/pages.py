@@ -53,6 +53,23 @@ def tc_truth_is_copied(truth_rows) -> bool:
     return bool((uniq[multi] <= 1).all())
 
 
+def truth_row_is_copied(summary) -> bool:
+    """True when a station summary's target ("truth") row has several members but zero spread at every lead.
+
+    That is one forecast (e.g. the 9 km control) copied into every member slot, not an ensemble (owner rule
+    2 Dec 2026). Its fair CRPS reduces to the error of a single forecast and its spread is zero, so page 06 drops it.
+    """
+    if "row" not in summary or "spread" not in summary:
+        return False
+    t = summary[summary.row == "truth"]
+    if not len(t) or t.spread.isna().all():
+        return False
+    many = t.get("members", None)
+    if many is not None and many.max() <= 1:
+        return False  # a single field labelled as such; scores_page already omits its spread
+    return bool((t.spread.fillna(0).abs() < 1e-9).all())
+
+
 def model_style(i: int, **kw) -> dict:
     from eval.plotting import role_style
     from eval.plotting.roles import sequence_style
@@ -121,6 +138,10 @@ def scores_page(obs: dict[str, Path], out_stem: Path, *, variables, region: str 
         s = pd.read_csv(Path(d) / "summary.csv")
         tabs[label] = s[(s.region == region) & (s.radius_km == 0)]
     first = next(iter(tabs))
+    target_note = ""
+    if truth_row_is_copied(tabs[first]):
+        tabs[first] = tabs[first][tabs[first].row != "truth"]   # refused: a copied single forecast is not an ensemble
+        target_note = " " + COPIED_TARGET_NOTE[0].upper() + COPIED_TARGET_NOTE[1:] + "."
     cols = []
     for var, variant in variables:
         s = tabs[first]
@@ -174,7 +195,7 @@ def scores_page(obs: dict[str, Path], out_stem: Path, *, variables, region: str 
         fig.legend(h, lab, loc="upper center", ncol=min(6, len(lab)), bbox_to_anchor=(0.5, 0.97))
         fig.suptitle(f"Scores against station observations, region {region}", fontweight="bold")
         fig.text(0.01, 0.0, "Mean over dates of the per-date mean over stations; bands are one standard error over "
-                 "dates. Model rows: one draw per input member. Input and target rows from the first run's read.",
+                 "dates. Model rows: one draw per input member. Input and target rows from the first run's read." + target_note,
                  fontsize=8.5, color="#52514e", ha="left", va="top")
         fig.tight_layout(rect=(0, 0.02, 1, 0.92))
         return save_figure(fig, out_stem, close=True)
@@ -211,8 +232,13 @@ def tp_distribution_page(runs: dict[str, Path], out_stem: Path, *, steps, box_ed
                 meta["target"] = COPIED_TARGET_NOTE
     ref = dists["__truth"] if not dists["__truth"].empty else next(iter(dists.values()))
     q995 = ref.quantile(99.5)
-    xmax = max([5.0, ref.quantile(99.95)] + [v.quantile(99.95) for k, v in dists.items()
-                                             if not k.startswith("__") and not v.empty])
+    # Wet tail runs to the largest value of any curve (owner 2 Dec 2026: "why do we stop at 90mm?"); the 99.95th
+    # percentile used before hid the top 0.05 % of values, the heavy-rain tail the page is read for.
+    xmax = max([5.0] + [min(v.max, float(v.EDGES[-1])) for v in dists.values() if not v.empty])
+    np.savez_compressed(f"{out_stem}_counts.npz", edges=StreamingDist.EDGES,
+                        **{f"counts_{k.strip('_')}": v.counts for k, v in dists.items() if not v.empty},
+                        **{f"n_{k.strip('_')}": v.n for k, v in dists.items() if not v.empty},
+                        **{f"max_{k.strip('_')}": v.max for k, v in dists.items() if not v.empty})
     with eval_style():
         fig, axes = plt.subplots(1, 2, figsize=(12, 4.8), constrained_layout=True)
         for ax, title, xlim in ((axes[0], "Overall distribution", (0.0, max(2.0, q995))),
