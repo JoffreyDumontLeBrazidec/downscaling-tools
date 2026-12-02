@@ -53,6 +53,23 @@ def tc_truth_is_copied(truth_rows) -> bool:
     return bool((uniq[multi] <= 1).all())
 
 
+def truth_row_is_copied(summary) -> bool:
+    """True when a station summary's target ("truth") row has several members but zero spread at every lead.
+
+    That is one forecast (e.g. the 9 km control) copied into every member slot, not an ensemble (owner rule
+    2 Dec 2026). Its fair CRPS reduces to the error of a single forecast and its spread is zero, so page 06 drops it.
+    """
+    if "row" not in summary or "spread" not in summary:
+        return False
+    t = summary[summary.row == "truth"]
+    if not len(t) or t.spread.isna().all():
+        return False
+    many = t.get("members", None)
+    if many is not None and many.max() <= 1:
+        return False  # a single field labelled as such; scores_page already omits its spread
+    return bool((t.spread.fillna(0).abs() < 1e-9).all())
+
+
 def model_style(i: int, **kw) -> dict:
     from eval.plotting import role_style
     from eval.plotting.roles import sequence_style
@@ -121,6 +138,10 @@ def scores_page(obs: dict[str, Path], out_stem: Path, *, variables, region: str 
         s = pd.read_csv(Path(d) / "summary.csv")
         tabs[label] = s[(s.region == region) & (s.radius_km == 0)]
     first = next(iter(tabs))
+    target_note = ""
+    if truth_row_is_copied(tabs[first]):
+        tabs[first] = tabs[first][tabs[first].row != "truth"]   # refused: a copied single forecast is not an ensemble
+        target_note = " " + COPIED_TARGET_NOTE[0].upper() + COPIED_TARGET_NOTE[1:] + "."
     cols = []
     for var, variant in variables:
         s = tabs[first]
@@ -174,7 +195,7 @@ def scores_page(obs: dict[str, Path], out_stem: Path, *, variables, region: str 
         fig.legend(h, lab, loc="upper center", ncol=min(6, len(lab)), bbox_to_anchor=(0.5, 0.97))
         fig.suptitle(f"Scores against station observations, region {region}", fontweight="bold")
         fig.text(0.01, 0.0, "Mean over dates of the per-date mean over stations; bands are one standard error over "
-                 "dates. Model rows: one draw per input member. Input and target rows from the first run's read.",
+                 "dates. Model rows: one draw per input member. Input and target rows from the first run's read." + target_note,
                  fontsize=8.5, color="#52514e", ha="left", va="top")
         fig.tight_layout(rect=(0, 0.02, 1, 0.92))
         return save_figure(fig, out_stem, close=True)
