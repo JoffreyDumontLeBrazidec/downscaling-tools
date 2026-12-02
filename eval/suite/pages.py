@@ -11,6 +11,47 @@ import numpy as np
 
 TARGET = "Target"
 
+COPIED_TARGET_NOTE = ("target omitted: it is the same field in every member (one forecast copied into each member slot), "
+                      "not an ensemble; pass the real ensemble (e.g. the 9 km ENS) as its own run")
+
+
+def target_is_copied(run_dir: Path, var_hint: str = "tp") -> bool:
+    """True when the ``y`` (target) of a predictions file is one field copied into every ensemble member.
+
+    Owner rule (2 Dec 2026): a model ensemble is compared with a real ensemble, never with a single forecast
+    (e.g. the 9 km control) repeated once per member. Pages that pool every member refuse such a target.
+    """
+    import xarray as xr
+
+    files = sorted(Path(run_dir).glob("predictions_*.nc"))
+    if not files:
+        return False
+    with xr.open_dataset(files[0]) as ds:
+        if "y" not in ds:
+            return False
+        n_pred = int(ds["y_pred"].sizes.get("ensemble_member", 1)) if "y_pred" in ds else 1
+        y = ds["y"]
+        if "ensemble_member" not in y.dims:
+            return n_pred > 1
+        if y.sizes["ensemble_member"] < 2:
+            return n_pred > 1
+        first = np.asarray(y.isel(ensemble_member=0).values)
+        return all(np.array_equal(first, np.asarray(y.isel(ensemble_member=k).values), equal_nan=True)
+                   for k in range(1, y.sizes["ensemble_member"]))
+
+
+def tc_truth_is_copied(truth_rows) -> bool:
+    """True when every storm case's target members carry identical pressure and wind (one field copied per member)."""
+    cols = [c for c in ("pmin_hpa", "maxwind300_ms") if c in truth_rows]
+    if not len(truth_rows) or not cols or "member" not in truth_rows:
+        return False
+    g = truth_rows.groupby(["event", "date", "lead"])
+    multi = g.size() > 1
+    if not multi.any():
+        return False
+    uniq = g[cols].nunique(dropna=False).max(axis=1)
+    return bool((uniq[multi] <= 1).all())
+
 
 def model_style(i: int, **kw) -> dict:
     from eval.plotting import role_style
@@ -165,6 +206,9 @@ def tp_distribution_page(runs: dict[str, Path], out_stem: Path, *, steps, box_ed
         dists[label] = pooled(sd, "pred")
         if i == 0:
             dists["__input"], dists["__truth"] = pooled(sd, "input"), pooled(sd, "truth")
+            if target_is_copied(Path(d)):
+                dists["__truth"] = StreamingDist()   # refused: a copied single forecast is not an ensemble
+                meta["target"] = COPIED_TARGET_NOTE
     ref = dists["__truth"] if not dists["__truth"].empty else next(iter(dists.values()))
     q995 = ref.quantile(99.5)
     xmax = max([5.0, ref.quantile(99.95)] + [v.quantile(99.95) for k, v in dists.items()
@@ -188,8 +232,9 @@ def tp_distribution_page(runs: dict[str, Path], out_stem: Path, *, steps, box_ed
             ax.set_ylabel(f"{pdf_label('mm')}, logarithmic axis")
         axes[1].legend(loc="upper right")
         src = info[next(iter(runs))]
+        tsrc = "no target: copied single forecast refused" if src.get("target") else f"target from {src.get('truth_source')}"
         fig.suptitle(f"tp distribution, every member, leads {', '.join(f'+{s}' for s in steps)} h "
-                     f"(input from {src.get('input_source')}, target from {src.get('truth_source')})", fontsize=11)
+                     f"(input from {src.get('input_source')}, {tsrc})", fontsize=11)
         return save_figure(fig, out_stem, close=True), info
 
 
@@ -241,7 +286,11 @@ def tc_distribution_page(tc_reads: dict[str, Path], cache_dir: Path | None, out_
         return d
 
     series = [(lab, members(df, "model"), model_style(i)) for i, (lab, df) in enumerate(cases.items())]
-    series += [("Input", members(c0, "input"), role_style("input")), (TARGET, members(c0, "truth"), role_style("truth"))]
+    series += [("Input", members(c0, "input"), role_style("input"))]
+    truth = members(c0, "truth")
+    truth_copied = tc_truth_is_copied(truth)
+    if not truth_copied:
+        series += [(TARGET, truth, role_style("truth"))]
     bt_p, bt_w = [], []
     if cache_dir:
         from datetime import datetime, timedelta
@@ -256,6 +305,8 @@ def tc_distribution_page(tc_reads: dict[str, Path], cache_dir: Path | None, out_
                 bt_w.append(b.get("wind_ms", np.nan))
     info = {"cases": len(kset), "dates": len({k[1] for k in kset}), "events": sorted({k[0] for k in kset}),
             "ibtracs_fixes": len(bt_p)}
+    if truth_copied:
+        info["target"] = COPIED_TARGET_NOTE
     # Exceedance curves (owner 26 Nov 2026: no Gaussian kernel, no negative winds): share of members (or of
     # IBTrACS fixes) with wind >= w, and with central pressure <= p, on a log axis that shows the tail.
     with eval_style():
