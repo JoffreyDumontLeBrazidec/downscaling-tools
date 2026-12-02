@@ -992,3 +992,77 @@ def test_quaver_conformity_spread_and_density_population():
     assert np.allclose(density_weights(lat, lon), density_weights(lat, lon, lat, lon))
     w = density_weights(lat[:50], lon[:50], lat, lon)
     assert np.isclose(w.sum(), 1.0) and not np.allclose(w, density_weights(lat[:50], lon[:50]))
+
+
+def test_spread_baseline_rows_keep_the_mean_and_scale_the_spread():
+    """The opt-in spread baselines (docs epics/misc/20261201_four_lane_problem_map.md R1): an inflated row keeps
+    its ensemble mean and multiplies its spread by k; the swap rows carry one row's mean and the other's spread;
+    a non-negative variable is clipped at 0; a single field gives no baseline."""
+    from eval.evaluators.obs_points.runner import spread_baseline_rows
+
+    rng = np.random.default_rng(3)
+    vals = {"model": 5.0 + rng.standard_normal((6, 200)), "input": 4.0 + 2.0 * rng.standard_normal((4, 200)),
+            "truth": rng.standard_normal(200)}
+    spec = {"inflate": {"input": (1.5,), "model": (0.5,), "truth": (2.0,)},
+            "swap": (("model", "input"), ("input", "model"), ("truth", "model"))}
+    rows, parents = spread_baseline_rows(vals, spec)
+    assert set(rows) == {"input_x1.5", "model_x0.5", "model_mean_input_spread", "input_mean_model_spread"}
+    assert np.allclose(rows["input_x1.5"].mean(0), vals["input"].mean(0))
+    assert np.allclose(rows["input_x1.5"].std(0), 1.5 * vals["input"].std(0))
+    assert np.allclose(rows["model_x0.5"].std(0), 0.5 * vals["model"].std(0))
+    hyb = rows["model_mean_input_spread"]
+    assert hyb.shape == vals["input"].shape and np.allclose(hyb.mean(0), vals["model"].mean(0))
+    assert np.allclose(hyb.std(0), vals["input"].std(0))
+    assert parents["model_mean_input_spread"] == ("model", "input") and parents["input_x1.5"] == ("input",)
+    clipped, _ = spread_baseline_rows({"input": vals["input"] - 4.0}, {"inflate": {"input": (2.0,)}}, non_negative=True)
+    assert clipped["input_x2"].min() == 0.0
+
+
+def test_spread_baselines_and_no_truth_file_in_run(tmp_path):
+    """run() with ``spread_baselines`` adds the baseline rows to every table, labelled as baselines and paired
+    with the model row; a file set with no ``y`` (an out-of-sample read) is scored without the truth row."""
+    cache = _cache(tmp_path)
+    pred = tmp_path / "pred"
+    pred.mkdir()
+    for i, date in enumerate(DATES):
+        for step in STEPS:
+            _write_member_mode(pred / f"predictions_{date}_step{step:03d}.nc", date, step, seed=10 * i + step)
+    cfg = {"cache": str(cache), "vars": ["2t", "tp"], "max_km": 100.0, "min_stations": 20, "radii": [0],
+           "regions": {"all": None}, "height_classes": {},
+           "spread_baselines": {"inflate": {"input": [1.5]}, "swap": True}}
+    out = obs_points.run(pred, {}, cfg, output_dir=tmp_path / "out", run_label="M")
+    df = pd.read_csv(out / "scores_per_date.csv", dtype={"date": str})
+    new = {"input_x1.5", "model_mean_input_spread", "input_mean_model_spread"}
+    assert new <= set(df.row) and set(df[df.row.isin(new)].kind) == {"ensemble (spread baseline)"}
+    key = ["var", "variant", "radius_km", "region", "lead", "date"]
+    w = df.pivot_table(index=key, columns="row", values=["spread", "rmse_mean", "n"])
+    t2 = w.xs("2t", level="var")
+    assert np.allclose(t2[("spread", "input_x1.5")], 1.5 * t2[("spread", "input")])
+    assert np.allclose(t2[("rmse_mean", "input_x1.5")], t2[("rmse_mean", "input")])
+    assert np.allclose(t2[("rmse_mean", "model_mean_input_spread")], t2[("rmse_mean", "model")])
+    assert np.allclose(t2[("spread", "model_mean_input_spread")], t2[("spread", "input")])
+    pr = pd.read_csv(out / "paired.csv")
+    assert {"model-input_x1.5", "model-model_mean_input_spread"} <= set(pr.pair)
+    assert set(pr[pr.pair == "model-input_x1.5"].kinds) == {"same kind"}
+    meta = json.loads((out / "run_meta.json").read_text())
+    assert meta["rows"]["input_x1.5"] == "ensemble (spread baseline)"
+    with pytest.raises(ValueError):
+        obs_points.run(pred, {}, {**cfg, "spread_baselines": {"scale": 2}}, output_dir=tmp_path / "bad")
+    # the same files without a truth: no truth row, the other rows as before
+    nt = tmp_path / "pred_nt"
+    nt.mkdir()
+    for f in sorted(pred.glob("*.nc")):
+        with nc.Dataset(str(f)) as src, nc.Dataset(str(nt / f.name), "w") as dst:
+            dst.setncatts({a: src.getncattr(a) for a in src.ncattrs()})
+            for name, dim in src.dimensions.items():
+                dst.createDimension(name, len(dim))
+            for name, v in src.variables.items():
+                if name == "y":
+                    continue
+                dst.createVariable(name, v.dtype if v.dtype != str else str, v.dimensions)[:] = v[:]
+    out2 = obs_points.run(nt, {}, cfg, output_dir=tmp_path / "out_nt", run_label="M")
+    df2 = pd.read_csv(out2 / "scores_per_date.csv", dtype={"date": str})
+    assert "truth" not in set(df2.row) and new <= set(df2.row)
+    a = df[df.row == "model"].set_index(key).fcrps
+    b = df2[df2.row == "model"].set_index(key).fcrps
+    assert np.allclose(a, b.loc[a.index])

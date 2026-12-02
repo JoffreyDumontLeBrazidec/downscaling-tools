@@ -17,7 +17,7 @@ from eval.evaluators.obs_points.core.stations import (
     StationMatcher, analysis_column, analysis_departure_ok, density_weights, height_masks, limits_of, load_cache,
     load_seeps_clim, region_masks, resolve_cache, xyz,
 )
-from eval.evaluators.obs_points.core.summary import SSR_NOTE, paired, summarise, write_summary_md
+from eval.evaluators.obs_points.core.summary import DEFAULT_PAIRS, SSR_NOTE, paired, summarise, write_summary_md
 from eval.shared.provenance import (
     ENSEMBLE_RULE, SINGLE_FIELD, ensemble_construction, is_single_input, members_differ, provenance,
 )
@@ -48,6 +48,49 @@ MM = 1000.0
 # not comparable with an ensemble's (audit 5 Nov 2026, D4; rule 34(e)). HRES (STVL) is always a single field.
 ROW_KIND = {"model": "ensemble", "input": "single field", "truth": "single field", "hres": "single field"}
 ENSEMBLE_KIND = {"input": "ensemble (input members)", "truth": "ensemble (truth members)"}
+# Variables that cannot be negative: a spread baseline is clipped at 0 after the anomalies are rescaled
+NON_NEGATIVE = ("10ff", "tp")
+BASELINE_KIND = "ensemble (spread baseline)"
+
+
+def spread_baseline_rows(vals: dict, spec: dict, *, non_negative: bool = False) -> tuple[dict, dict]:
+    """Spread baselines built from the scored rows of one valid time (opt-in, eval config ``spread_baselines``).
+    They answer one question: how much of a fair CRPS gain over the input is spread that needs no model
+    (docs epics/misc/20261201_four_lane_problem_map.md R1; first used on the AIFS-ENS lane, where the input with
+    its anomalies times 1.5 beat the model on every variable, 14 starts).
+
+    ``vals``: row -> (M, n) station values (single fields (n,) are skipped). ``spec``:
+
+    - ``inflate``: {row: [k, ...]} -> row ``<row>_x<k>`` = ensemble mean + k * (members - mean); the mean and
+      so the ensemble-mean RMSE are those of ``row``, only the spread changes (k = 1 is the row itself);
+    - ``swap``: [[mean_row, spread_row], ...] -> row ``<mean_row>_mean_<spread_row>_spread`` = mean of the first
+      row + member anomalies of the second (one row's accuracy with the other's spread). ``true`` stands for
+      [["model", "input"], ["input", "model"]].
+
+    Returns (rows, parents): the new rows and, per new row, the rows it is built from (its station set is the
+    intersection of theirs). Non-negative variables are clipped at 0, which moves the mean slightly."""
+    def ens(row):
+        x = vals.get(row)
+        return x if x is not None and x.ndim == 2 and x.shape[0] > 1 else None
+
+    out, parents = {}, {}
+
+    def add(name, x, par):
+        out[name] = np.maximum(x, 0.0) if non_negative else x
+        parents[name] = par
+
+    for row, factors in (spec.get("inflate") or {}).items():
+        x = ens(row)
+        if x is None:
+            continue
+        mean = x.mean(0)
+        for k in factors:
+            add(f"{row}_x{float(k):g}", mean + float(k) * (x - mean), (row,))
+    for a, b in spec.get("swap") or ():
+        xa, xb = ens(a), ens(b)
+        if xa is not None and xb is not None:
+            add(f"{a}_mean_{b}_spread", xa.mean(0) + (xb - xb.mean(0)), (a, b))
+    return out, parents
 
 
 def rank_seed(base: dict, row: str) -> int:
@@ -128,6 +171,10 @@ def read_fields(path, variables, *, ensembles: bool = True, native_input: bool =
         src = {"model": "y_pred",
                "input": "x" if native else ("x_interp_members" if "x_interp_members" in ds.variables else "x_interp"),
                "truth": "y_members" if "y_members" in ds.variables else "y"}
+        # a file may carry no truth at all (a period without a high-resolution truth, e.g. an out-of-sample
+        # ensemble read): the truth row is then left out and the model and input rows are scored alone
+        has_truth = src["truth"] in ds.variables
+        prov["truth_absent"] = not has_truth
         if native:
             a = member_sample(ds["x"], in_n)
             m = int(ds["y_pred"].shape[1])
@@ -145,7 +192,10 @@ def read_fields(path, variables, *, ensembles: bool = True, native_input: bool =
             return a if row == "model" or prov["ensemble_rows"].get(row) else a[0]
 
         def triple(ch):
-            return {"truth": get("truth", ch), "input": get("input", ch), "model": get("model", ch)}
+            rows = {"input": get("input", ch), "model": get("model", ch)}
+            if has_truth:
+                rows["truth"] = get("truth", ch)
+            return rows
 
         for v in variables:
             if v == "10ff":
@@ -393,7 +443,9 @@ def score_valid(var, fields, obs_v, hres_v, matcher, *, date, lead, cfg, seeps_c
                 return np.array([a[b].mean() for b in bl])
             return np.stack([a[:, b].mean(1) for b in bl], 1)
 
-        vals = {"model": at(fields["model"]), "truth": at(fields["truth"])}
+        vals = {"model": at(fields["model"])}
+        if "truth" in fields:  # absent when the file has no truth (read_fields)
+            vals["truth"] = at(fields["truth"])
         if "input" in fields:  # absent when the file's input channel is degenerate (all zero / NaN / constant)
             vals["input"] = at(fields["input"], idx_in, ball_in)
         if hr is not None and r == 0:
@@ -407,6 +459,16 @@ def score_valid(var, fields, obs_v, hres_v, matcher, *, date, lead, cfg, seeps_c
                 dz["hres"] = (hel if hel is not None else np.full(elev.size, np.nan)) - elev
             variants.append(("lapse", {k: x + cfg["lapse_rate"] * np.asarray(dz[k], np.float64) for k, x in vals.items()}))
         for tag, vv in variants:
+            derived = {}
+            if cfg.get("spread_baselines"):
+                extra_rows, derived = spread_baseline_rows(vv, cfg["spread_baselines"],
+                                                           non_negative=base_var in NON_NEGATIVE)
+                vv = {**vv, **extra_rows}
+                for k, par in derived.items():  # station set and checks: the intersection of the parents'
+                    has_value[k] = np.logical_and.reduce([has_value[p] for p in par])
+                    an_ok[k] = np.logical_and.reduce([an_ok[p] for p in par])
+                    if pop_an is not None:
+                        pop_an[k] = np.logical_and.reduce([pop_an[p] for p in par])
             ok = {}
             for k, x in vv.items():
                 fin = np.isfinite(x).all(0) if x.ndim == 2 else np.isfinite(x)
@@ -431,13 +493,33 @@ def score_valid(var, fields, obs_v, hres_v, matcher, *, date, lead, cfg, seeps_c
                     extra = {}
                     if clim is not None:
                         extra["seeps"] = _wmean(seeps(ens, ov[m], clim[0][m], clim[1][m], clim[2][m]).mean(0), w)
-                    rows.append({**base, "row": k, "kind": kinds[k],
+                    rows.append({**base, "row": k, "kind": BASELINE_KIND if k in derived else kinds[k],
                                  **ensemble_scores(ens, ov[m], thresholds, weights=w), **extra})
                     if ens.shape[0] > 1:
                         counts = rank_counts(ens, ov[m], seed=rank_seed(base, k))
                         ranks.append({**base, "row": k, "members": int(ens.shape[0]), "n": int(m.sum()),
                                       **{f"r{i}": int(c) for i, c in enumerate(counts)}})
     return rows, ranks, int(keep.sum())
+
+
+def resolve_spread_baselines(spec) -> dict:
+    if not spec:
+        return {}
+    unknown = set(spec) - {"inflate", "swap"}
+    if unknown:
+        raise ValueError(f"obs_points: spread_baselines takes 'inflate' and 'swap', not {sorted(unknown)}")
+    inflate = {str(row): tuple(float(k) for k in ks) for row, ks in (spec.get("inflate") or {}).items()}
+    bad = set(inflate) - {"model", "input", "truth"}
+    if bad:
+        raise ValueError(f"obs_points: spread_baselines.inflate rows are model, input, truth, not {sorted(bad)}")
+    if any(k <= 0 for ks in inflate.values() for k in ks):
+        raise ValueError("obs_points: spread_baselines.inflate factors must be positive")
+    swap = spec.get("swap") or ()
+    swap = (("model", "input"), ("input", "model")) if swap is True else tuple((str(a), str(b)) for a, b in swap)
+    bad = {r for pair in swap for r in pair} - {"model", "input", "truth"}
+    if bad or any(a == b for a, b in swap):
+        raise ValueError(f"obs_points: spread_baselines.swap pairs two different rows of model, input, truth: {swap}")
+    return {"inflate": inflate, "swap": swap}
 
 
 def resolve_config(eval_config: dict) -> dict:
@@ -487,6 +569,9 @@ def resolve_config(eval_config: dict) -> dict:
                                 if eval_config.get("input_height_column") else None),
         "dates": [str(d) for d in eval_config.get("dates", [])],
         "steps": [int(s) for s in eval_config.get("steps", [])],
+        # opt-in spread baselines (spread_baseline_rows): {"inflate": {"input": [1.25, 1.5], "model": [0.8]},
+        # "swap": [["truth", "model"]] or true}; extra rows of kind BASELINE_KIND in every table. Default: none
+        "spread_baselines": resolve_spread_baselines(eval_config.get("spread_baselines")),
     }
 
 
@@ -557,6 +642,10 @@ def run(predictions_dir, lane_config: dict, eval_config: dict, *, output_dir=Non
                     input_h, input_h_how = guess, "guessed from the native grid spacing"
                     note_height_guess(log, input_h, input_h_how, obs)
         kinds = row_kinds(prov)
+        if prov.get("truth_absent"):
+            kinds.pop("truth", None)
+            if not any("no truth" in x for x in log):
+                log.append("NOTE the files carry no truth (no y): model and input rows only")
         constructions.add(prov["model"])
         for row, kind in kinds.items():
             kinds_seen.setdefault(row, set()).add(kind)
@@ -648,7 +737,9 @@ def run(predictions_dir, lane_config: dict, eval_config: dict, *, output_dir=Non
     pd.DataFrame(ranks).to_csv(output_dir / "rank_hist.csv", index=False)
     summ = summarise(df)
     summ.to_csv(output_dir / "summary.csv", index=False)
-    pr = paired(df)
+    # every spread baseline is paired with the model row, date by date
+    baseline_rows = sorted(set(df.loc[df.kind == BASELINE_KIND, "row"]))
+    pr = paired(df, DEFAULT_PAIRS + tuple(("model", r) for r in baseline_rows))
     pr.to_csv(output_dir / "paired.csv", index=False)
     meta = {
         "evaluator": "obs_points", "predictions_dir": str(predictions_dir),
@@ -657,7 +748,8 @@ def run(predictions_dir, lane_config: dict, eval_config: dict, *, output_dir=Non
         "config": {k: (list(v) if isinstance(v, tuple) else v) for k, v in cfg.items()},
         "members": sorted(members), "dates": sorted({p.date for p in preds}), "steps": sorted({p.step for p in preds}),
         "files": files, "stations_per_file": {k: v for k, v in sorted(stations.items())},
-        "rows": {k: row_kind.get(k, ROW_KIND.get(k, "")) for k in sorted(set(df.row))},
+        "rows": {k: row_kind.get(k) or ROW_KIND.get(k) or str(df.loc[df.row == k, "kind"].iloc[0])
+                 for k in sorted(set(df.row))},
         "input_source": sorted(input_sources), "tp_obs_var": cfg["tp_obs_var"], "input_height_column": input_h,
         "dates_scored": sorted(set(df.date.astype(str))), "spread_skill": SSR_NOTE,
         "model_height_column": cfg["model_height_column"], "input_height_column_from": input_h_how,
