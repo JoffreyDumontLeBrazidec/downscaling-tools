@@ -264,3 +264,27 @@ def test_exceedance_shares_cover_both_tails():
     assert list(x) == [1.0, 2.0, 3.0] and np.allclose(y, [1.0, 2 / 3, 1 / 3])
     x, y = exceedance(np.array([3.0, 1.0, 2.0]), low_tail=True)
     assert list(x) == [1.0, 2.0, 3.0] and np.allclose(y, [1 / 3, 2 / 3, 1.0])
+
+
+def test_copied_target_is_refused(tmp_path):
+    """Owner rule 2 Dec 2026: a target that is one forecast copied into every member is not an ensemble."""
+    import numpy as np
+    import pandas as pd
+    import xarray as xr
+
+    from eval.suite.pages import tc_truth_is_copied, target_is_copied
+
+    rows = [dict(event="s", date="20240901", lead=24, field="truth", member=m, pmin_hpa=970.0, maxwind300_ms=40.0)
+            for m in range(1, 11)]
+    assert tc_truth_is_copied(pd.DataFrame(rows))
+    rows = [dict(r, pmin_hpa=960.0 + r["member"]) for r in rows]
+    assert not tc_truth_is_copied(pd.DataFrame(rows))
+
+    y = np.random.default_rng(0).random((1, 50, 2))
+    for copied, yy in ((True, np.repeat(y, 3, axis=0)), (False, np.random.default_rng(1).random((3, 50, 2)))):
+        d = tmp_path / str(copied)
+        d.mkdir()
+        xr.Dataset({"y": (("ensemble_member", "grid_point_hres", "var"), yy),
+                    "y_pred": (("ensemble_member", "grid_point_hres", "var"), yy + 1)}).to_netcdf(
+            d / "predictions_20240901_step024.nc")
+        assert target_is_copied(d) is copied
