@@ -34,7 +34,9 @@ pick() {  # what, explicit file, pattern
 ema=$(pick weights "${EMA_FILE:-}" "$RUN_DIR/*/inference-${tag}-anemoi-by_step-epoch_*-step_$S6.ckpt")
 raw=$(pick "raw by-step" "${RAW_FILE:-}" "$RUN_DIR/*/anemoi-by_step-epoch_*-step_$S6.ckpt")
 sha=$(sha256sum "$ema" | cut -d' ' -f1)
-new=$(mktemp)
+mkdir -p $XOUT/rowdefs
+# temp file beside the row files, not in /tmp: a full login-node /tmp (jpbl-s01-02, 2-3 Dec 2026) made mktemp fail
+new=$(mktemp -p "$XOUT/rowdefs" ".$row.XXXXXX")
 {
   echo "MODEL=$model"; echo "CKPT_STEP=$step"; echo "EMA_TAG=$tag"
   printf 'EMA_FILE=%q\nRAW_FILE=%q\n' "$ema" "$raw"
