@@ -51,6 +51,9 @@ VARIABLE_MAP: dict[str, BundleVar] = {
     "msl":  BundleVar("in_lres_msl", None, "msl_sfc"),
     "t_850":BundleVar("in_lres_t",   850,  "t_850"),
     "z_500":BundleVar("in_lres_z",   500,  "z_500"),
+    "tp":   BundleVar("in_lres_tp",  None, "tp_sfc"),
+    # derived: sqrt(10u^2 + 10v^2) from in_lres_10u / in_lres_10v (see state_values)
+    "10si": BundleVar("",            None, "10si_sfc"),
 }
 
 
@@ -63,7 +66,35 @@ GRIB_PARAM: dict[str, tuple[str, int | None, str]] = {
     "msl":   ("msl",  None, "surface"),
     "t_850": ("t",    850,  "isobaricInhPa"),
     "z_500": ("z",    500,  "isobaricInhPa"),
+    "tp":    ("tp",   None, "surface"),
+    "10si":  ("10si", 10,   "heightAboveGround"),
 }
+
+
+# Derived and clipped states (paper 36->9 km, 3 Dec 2026).
+# 10si = 10 m wind speed sqrt(10u^2 + 10v^2), computed per member on each row's own grid
+# before the transform (never from the spectra of 10u and 10v). tp is clipped at 0: the
+# paper sets negative rain to zero in every row.
+DERIVED_STATES: dict[str, tuple[str, ...]] = {"10si": ("10u", "10v")}
+CLIP_AT_ZERO: frozenset[str] = frozenset({"tp"})
+
+
+def source_states(state: str) -> tuple[str, ...]:
+    """The stored weather states a requested state is read from."""
+    return DERIVED_STATES.get(state, (state,))
+
+
+def state_values(read, state: str) -> np.ndarray:
+    """Values of ``state`` (derived or stored) from ``read(stored_state) -> array``."""
+    if state == "10si":
+        u = np.asarray(read("10u"), dtype=np.float64)
+        v = np.asarray(read("10v"), dtype=np.float64)
+        arr = np.sqrt(u * u + v * v)
+    else:
+        arr = np.asarray(read(state), dtype=np.float64)
+    if state in CLIP_AT_ZERO:
+        arr = np.maximum(arr, 0.0)
+    return arr
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
@@ -226,7 +257,7 @@ def stage_native_predictions(pred_dir: Path, out_dir: Path, template_path: Path,
                                      tmpl_lat, tmpl_lon)
             order_kind = order_kind or ("same order" if idx is None else "exact permutation")
             ws = [str(v) for v in ds["weather_state"].values.tolist()]
-            missing = [s for s in states if s not in ws]
+            missing = sorted({src for s in states for src in source_states(s) if src not in ws})
             if missing:
                 raise ValueError(f"{path}: x carries no {missing}")
             x = ds["x"].isel(sample=0) if "sample" in ds["x"].dims else ds["x"]
@@ -241,11 +272,14 @@ def stage_native_predictions(pred_dir: Path, out_dir: Path, template_path: Path,
                 if not csv_matches(member_list, member):
                     continue
                 members_seen.add(member)
-                for state in states:
-                    sel = x.isel(weather_state=ws.index(state))
+                def _read(name: str) -> np.ndarray:
+                    sel = x.isel(weather_state=ws.index(name))
                     if "ensemble_member" in sel.dims:
                         sel = sel.isel(ensemble_member=pos)
-                    arr = np.asarray(sel.values, dtype=np.float64).reshape(-1)
+                    return np.asarray(sel.values, dtype=np.float64).reshape(-1)
+
+                for state in states:
+                    arr = state_values(_read, state).reshape(-1)
                     if idx is not None:
                         arr = arr[idx]
                     out_path = out_dir / VARIABLE_MAP[state].dir_name / f"1_{date}_{step}_{member}_nopoles.grb"
@@ -341,12 +375,17 @@ def main() -> None:
 
             for state in states:
                 bv = VARIABLE_MAP[state]
-                arr = np.asarray(ds[bv.nc_var].values, dtype=np.float64)
-                if bv.level is not None:
-                    level_coord = np.asarray(ds["level"].values)
-                    lev_idx = int(np.where(level_coord == bv.level)[0][0])
-                    arr = arr[lev_idx]
-                arr = arr.ravel()
+
+                def _read(name: str) -> np.ndarray:
+                    src = VARIABLE_MAP[name]
+                    a = np.asarray(ds[src.nc_var].values, dtype=np.float64)
+                    if src.level is not None:
+                        level_coord = np.asarray(ds["level"].values)
+                        lev_idx = int(np.where(level_coord == src.level)[0][0])
+                        a = a[lev_idx]
+                    return a
+
+                arr = state_values(_read, state).ravel()
                 if idx is not None:
                     arr = arr[idx]
                 out_path = out_dir / bv.dir_name / f"1_{date}_{step}_{member}_nopoles.grb"

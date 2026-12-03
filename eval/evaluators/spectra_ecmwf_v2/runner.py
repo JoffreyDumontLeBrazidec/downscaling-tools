@@ -43,6 +43,8 @@ _WEATHER_STATE_TO_DIR = {
     "msl": "msl_sfc",
     "t_850": "t_850",
     "z_500": "z_500",
+    "tp": "tp_sfc",
+    "10si": "10si_sfc",
 }
 
 _DEFAULT_WEATHER_STATES = ["10u", "10v", "2t", "sp", "t_850", "z_500"]

@@ -39,7 +39,35 @@ VARIABLE_CONFIGS: dict[str, VariableConfig] = {
     "msl": VariableConfig(weather_state="msl", dir_name="msl_sfc"),
     "t_850": VariableConfig(weather_state="t_850", dir_name="t_850"),
     "z_500": VariableConfig(weather_state="z_500", dir_name="z_500"),
+    "tp": VariableConfig(weather_state="tp", dir_name="tp_sfc"),
+    "10si": VariableConfig(weather_state="10si", dir_name="10si_sfc"),
 }
+
+
+# Derived and clipped states (paper 36->9 km, 3 Dec 2026).
+# 10si = 10 m wind speed sqrt(10u^2 + 10v^2), computed per member on each row's own grid
+# before the transform (never from the spectra of 10u and 10v). tp is clipped at 0: the
+# paper sets negative rain to zero in every row.
+DERIVED_STATES: dict[str, tuple[str, ...]] = {"10si": ("10u", "10v")}
+CLIP_AT_ZERO: frozenset[str] = frozenset({"tp"})
+
+
+def source_states(state: str) -> tuple[str, ...]:
+    """The stored weather states a requested state is read from."""
+    return DERIVED_STATES.get(state, (state,))
+
+
+def state_values(read, state: str) -> np.ndarray:
+    """Values of ``state`` (derived or stored) from ``read(stored_state) -> array``."""
+    if state == "10si":
+        u = np.asarray(read("10u"), dtype=np.float64)
+        v = np.asarray(read("10v"), dtype=np.float64)
+        arr = np.sqrt(u * u + v * v)
+    else:
+        arr = np.asarray(read(state), dtype=np.float64)
+    if state in CLIP_AT_ZERO:
+        arr = np.maximum(arr, 0.0)
+    return arr
 
 
 def parse_args() -> argparse.Namespace:
@@ -241,7 +269,7 @@ def main() -> None:
                 template_root,
                 VARIABLE_CONFIGS[state].dir_name,
                 short_name="t" if state == "t_850" else "z" if state == "z_500" else state,
-                level=850 if state == "t_850" else 500 if state == "z_500" else None,
+                level=850 if state == "t_850" else 500 if state == "z_500" else 10 if state == "10si" else None,
             )
             for state in requested_states
         }
@@ -259,7 +287,9 @@ def main() -> None:
                 pred_lon = pred_lon[0]
             pred_lon = ((pred_lon + 180.0) % 360.0) - 180.0
 
-    missing_in_predictions = [state for state in requested_states if state not in ds0_states]
+    missing_in_predictions = sorted({
+        src for state in requested_states for src in source_states(state) if src not in ds0_states
+    })
     if missing_in_predictions:
         raise ValueError(f"Prediction files do not contain weather states: {missing_in_predictions}")
 
@@ -313,16 +343,22 @@ def main() -> None:
                 member_ids_seen.add(member_id)
                 for state in requested_states:
                     cfg = VARIABLE_CONFIGS[state]
-                    sel = data_var.isel(ensemble_member=member_pos, weather_state=state_to_index[state]) if has_members else data_var.isel(weather_state=state_to_index[state])
-                    arr = np.asarray(sel.values,
-                        dtype=np.float64,
-                    )
-                    arr = arr.squeeze()
+                    def _read(name: str) -> np.ndarray:
+                        sel = (data_var.isel(ensemble_member=member_pos, weather_state=state_to_index[name])
+                               if has_members else data_var.isel(weather_state=state_to_index[name]))
+                        return np.asarray(sel.values, dtype=np.float64)
+
+                    arr = state_values(_read, state).squeeze()
                     out_path = out_dir / cfg.dir_name / f"1_{ymd}_{step}_{member_id}_nopoles.grb"
                     if template_grib_root is None:
                         assert pole_mask is not None
                         write_values_from_template(template_paths[state], out_path, arr[pole_mask])
                     else:
+                        if state in DERIVED_STATES:
+                            raise ValueError(
+                                f"derived state {state} needs --template-root (no {state} message in the "
+                                "prediction GRIB templates)"
+                            )
                         message_short_name = "t" if state == "t_850" else "z" if state == "z_500" else state
                         message_level = 850 if state == "t_850" else 500 if state == "z_500" else None
                         template_suffixes = ("pl_y",) if state in {"t_850", "z_500"} else ("sfc_y", "y")
