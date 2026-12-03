@@ -37,7 +37,7 @@ from eval.plotting.spec_helpers import (  # noqa: E402
 )
 
 # Preferred variable order for proxy mode
-_VAR_ORDER = ["10u", "10v", "2t", "msl", "sp", "t_850", "z_500"]
+_VAR_ORDER = ["tp", "10si", "10u", "10v", "2t", "msl", "sp", "t_850", "z_500"]
 _SCOPE_ORDER = ["full_field", "residual"]
 _SCOPE_NAMES = {"full_field": "full field", "residual": "residual (field minus interpolated input)"}
 

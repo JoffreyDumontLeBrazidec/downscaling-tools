@@ -24,11 +24,13 @@ from pathlib import Path
 # Longest first, so a field directory can never be shadowed by a shorter one
 # that happens to be a prefix of it.
 FIELD_DIRS: tuple[str, ...] = (
+    "10si_sfc",
     "10u_sfc",
     "10v_sfc",
     "msl_sfc",
     "2t_sfc",
     "sp_sfc",
+    "tp_sfc",
     "t_850",
     "z_500",
 )

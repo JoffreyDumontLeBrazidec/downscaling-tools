@@ -40,6 +40,8 @@ CONFIGS: dict[str, SpectraConfig] = {
     "msl": SpectraConfig(weather_state="msl", param="msl", level="sfc", dir_name="msl_sfc"),
     "t_850": SpectraConfig(weather_state="t_850", param="t", level="850", dir_name="t_850"),
     "z_500": SpectraConfig(weather_state="z_500", param="z", level="500", dir_name="z_500"),
+    "tp": SpectraConfig(weather_state="tp", param="tp", level="sfc", dir_name="tp_sfc"),
+    "10si": SpectraConfig(weather_state="10si", param="10si", level="sfc", dir_name="10si_sfc"),
 }
 
 
