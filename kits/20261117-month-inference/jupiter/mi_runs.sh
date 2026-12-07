@@ -5,11 +5,12 @@
 CK=/e/data1/jureap-data/ecmwf/users/jdumont/outputs
 DEVR=/e/home/jusers/dumontlebrazidec1/jupiter/dev
 MK=/e/data1/jureap-data/ecmwf/users/jdumont/agent-work/20261117-month-inference
-MKIT=$MK/downscaling-tools/kits/20261117-month-inference
+MKD=${MI_KIT_CHECKOUT:-$MK/downscaling-tools}   # 7 Dec 2026: another checkout of this repo (guided rows run from their own, never the live one)
+MKIT=$MKD/kits/20261117-month-inference
 MI_SET=${MI_SET:-s25}
 MOUT=$CK/month_inference_$MI_SET
 row=${1:?row}
-unset SAMPLER_MODE MI_DET_SIGMA XSET_SCHED_JSON XSET_SAMPLER_JSON
+unset SAMPLER_MODE MI_DET_SIGMA XSET_SCHED_JSON XSET_SAMPLER_JSON XSET_AG_FILE XSET_AG_W XSET_AG_WMAP   # sbatch --export=ALL: no stray guide
 MI_MODELS=${MI_MODELS:-/e/data1/jureap-data/ecmwf/users/jdumont/agent-work/20261116-extremes-set/downscaling-tools/kits/20261116-extremes-set/jupiter/models}
 case "$row" in
   GL512_450k|GL512_500k)
@@ -37,6 +38,17 @@ case "$row" in
     export CFG_DIR=$DEVR/db_global_20261027/configs CFG_NAME=db_global_512_300k EMA_TAG=ema2000 MODEL_LABEL=reg_gl512_450k_det_ema2000
     export EXPECT_CODE=db_global_20261027/code/anemoi-core CODE_ROOT=/e/data1/jureap-data/ecmwf/users/jdumont/db_global_20261027/code/anemoi-core
     export CODE_SHA_FILE=$DEVR/db_global_20261027/CODE_PIN DATASETS_SHA_FILE=$DEVR/db_global_20261027/DATASETS_PIN ;;
+  FS242C_600k_ag50k_mass13)
+    # Autoguidance row of the paper appendix (7 Dec 2026, thread "Show autoguidance improves FS-242 cyclones"; docs
+    # epics/paper-o320-o1280/in-progress/20261120_autoguidance_from_scratch_fs242.md s7): main = FS242C_600k exactly as its
+    # own row (model file FS242C.env, EMA-2000, RAW_FILE from the environment), guide = EMA-2000 export at 50k of the same
+    # from-scratch run (chain gs_b32_r4000_lr5e4, the 300k mass13 guide of 22 Nov), w 1.3 on msl, sp, z_500, 1.0 elsewhere.
+    set -a; source $MI_MODELS/FS242C.env; set +a
+    export CKPT_STEP=600000 EMA_TAG=${EMA_TAG:-ema2000}
+    export MODEL_LABEL=${MODEL_NAME}_${EMA_TAG}_ag50k_mass13
+    export XSET_AG_FILE=/e/data1/jureap-data/ecmwf/users/jdumont/sandbox/20261111-gs-global-crop/paper/xset_run/run_e9d53bb9/inference-ema2000-anemoi-by_step-epoch_100-step_050000.ckpt
+    export XSET_AG_W=1.0 XSET_AG_WMAP='{"msl": 1.3, "sp": 1.3, "z_500": 1.3}'
+    [[ -s $XSET_AG_FILE ]] || { echo "FATAL guide file missing: $XSET_AG_FILE"; return 1; } ;;
   *_[0-9]*k)
     # Any XSET-1 model key (21 Nov 2026): <KEY>_<N>k reads the XSET-1 model file models/<KEY>.env (read-only, from the
     # live XSET checkout, so FS242 / FS242C resolve exactly as their XSET-1 rows do). EMA_FILE / RAW_FILE given in the

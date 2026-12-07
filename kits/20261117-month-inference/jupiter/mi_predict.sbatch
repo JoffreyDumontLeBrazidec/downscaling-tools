@@ -14,7 +14,7 @@
 #SBATCH --output=/e/data1/jureap-data/ecmwf/users/jdumont/agent-work/20261117-month-inference/logs/%x-%j.out
 set -o pipefail; ulimit -c 0
 M=/e/data1/jureap-data/ecmwf/users/jdumont/outputs/month_inference_s25   # the xcheck gate lives in the S25 folder for every set
-K=/e/data1/jureap-data/ecmwf/users/jdumont/agent-work/20261117-month-inference/downscaling-tools/kits/20261117-month-inference/jupiter
+K=${MI_KIT_CHECKOUT:-/e/data1/jureap-data/ecmwf/users/jdumont/agent-work/20261117-month-inference/downscaling-tools}/kits/20261117-month-inference/jupiter
 source $K/../mi_set.sh
 [[ -f $M/xcheck/GL512_500k/MI_XCHECK_PASS ]] || { echo "[mi] FATAL no MI_XCHECK_PASS"; exit 2; }
 row=${1:?row}; shift
