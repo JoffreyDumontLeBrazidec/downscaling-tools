@@ -28,7 +28,14 @@ sys.path.insert(0, str(HERE.parents[1] / "20261116-extremes-set"))
 from select_rain_dates import P as RP, events_of  # noqa: E402
 from select_tc_dates import LEADS, P as TP, counts_for, read_fixes  # noqa: E402
 
-DATES = [(dt.datetime(2024, 9, 1) + dt.timedelta(days=i)) for i in range(30)]
+DATES = [(dt.datetime(2024, 9, 1) + dt.timedelta(days=i)) for i in range(30)]  # default S24; --month replaces it (7 Dec 2026)
+
+
+def month_dates(yyyymm):
+    y, m = int(yyyymm[:4]), int(yyyymm[4:6])
+    d0 = dt.datetime(y, m, 1)
+    d1 = dt.datetime(y + (m == 12), m % 12 + 1, 1)
+    return [d0 + dt.timedelta(days=i) for i in range((d1 - d0).days)]
 
 
 def main():
@@ -36,7 +43,11 @@ def main():
     ap.add_argument("--ibtracs", required=True)
     ap.add_argument("--scan", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--month", default="202409", help="YYYYMM: every day of that month, 00 UTC (7 Dec 2026: J24 202401, JUL24 202407)")
+    ap.add_argument("--tag", default="s24", help="file names dates_<tag>.csv, <tag>_lists.json")
     a = ap.parse_args()
+    global DATES
+    DATES = month_dates(a.month)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     fixes, meta, _ = read_fixes(a.ibtracs)
@@ -100,7 +111,7 @@ def main():
     st_per_date = defaultdict(set)
     for c in cases:
         st_per_date[c[3]].add(c[0])
-    with open(out / "dates_s24.csv", "w", newline="") as f:
+    with open(out / f"dates_{a.tag}.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["date", "tag", "cycle", "n_storms", "n_tc_cases", "n_rain_events"])
         for day in DATES:
@@ -111,7 +122,7 @@ def main():
                    basins={b: sum(1 for s in storms if meta[s]["basin_at_peak"] == b) for b in {meta[s]["basin_at_peak"] for s in storms}},
                    rain_events=len(events), dates_with_tc=sum(1 for v in ntc.values() if v), dates_with_rain=sum(1 for v in nev.values() if v),
                    scan_windows_2024=len(rows), tc_rule=TP, rain_rule={k: RP[k] for k in ("thr", "event_min", "link_km")})
-    (out / "s24_lists.json").write_text(json.dumps(summary, indent=1) + "\n")
+    (out / f"{a.tag}_lists.json").write_text(json.dumps(summary, indent=1) + "\n")
     print(json.dumps(summary))
 
 
