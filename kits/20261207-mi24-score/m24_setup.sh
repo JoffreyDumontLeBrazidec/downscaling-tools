@@ -15,6 +15,7 @@ export XSET_LEADS=$M24_LEADS
 export XSET_LISTS=$N/lists
 export XSET_CACHE=$N/cache/${M24_SET}_v1
 export XSET_JOUT=$M24_JOUT
+export XSET_DATES=$N/lists/dates_${M24_SET}.csv
 EOT
 echo "== diff vs S24 xset_set.env (expect only paths/set names to differ; copy any other S24 variable by hand)"
 diff <(grep -o '^export [A-Z_]*' $M24_S24N/xset_set.env | sort) <(grep -o '^export [A-Z_]*' $N/xset_set.env | sort) || true
@@ -26,11 +27,14 @@ for d in $M24_DATES; do
 done
 echo "stores linked $nok of $M24_NDATES"
 for o in $M24_S24N/grib/orography_O320_eefo_*.grib; do ln -sf $o $N/grib/; done
-sc=$(ls -d $M24_S24N/scan* 2>/dev/null | head -1); ib=$(ls $M24_S24N/*ibtracs*extract*.csv.gz $M24_S24N/lists/*ibtracs*.csv.gz 2>/dev/null | head -1)
+# S24 lists inputs (found 7 Dec 2026): the XSET-1 folder's IBTrACS extract and station scan (scan_gz = whole 2024, 732 windows)
+X1=/ec/res4/scratch/ecm5702/agent-work/20261116-extremes-set
+sc=$X1/scan_gz; ib=$X1/ibtracs_2024_2025_extract.csv.gz; [ -d $sc ] || sc=""; [ -f $ib ] || ib=""
 echo "scan dir: ${sc:-NOT FOUND} ibtracs: ${ib:-NOT FOUND} (S24 make_s24_lists inputs; find them in the S24 log if not found)"
 if [[ -n "$sc" && -n "$ib" ]]; then
   module load python3 >/dev/null 2>&1 || true
-  python3 $R/dt_branch/kits/20261117-baselines/s24/make_s24_lists.py --ibtracs $ib --scan $sc --out $N/lists --month $M24_MONTH --tag $M24_SET
+  # make_s24_lists.py reads its TC/rain lead window from XSET_LEADS: without it, leads 12..72 only (7 Dec 2026 bug, S24 reproduced byte-identical with it)
+  XSET_LEADS=$M24_LEADS python3 $R/dt_branch/kits/20261117-baselines/s24/make_s24_lists.py --ibtracs $ib --scan $sc --out $N/lists --month $M24_MONTH --tag $M24_SET
   cat $N/lists/${M24_SET}_lists.json | head -12
 fi
 echo "SETUP_DONE $M24_SET $(date -u +%FT%TZ)"
