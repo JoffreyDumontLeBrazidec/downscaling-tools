@@ -80,7 +80,8 @@ def register(subparsers) -> argparse.ArgumentParser:
                     help="An extra region (bounds included, lon -180..180), added to the regions in force. Repeatable.")
     sc.add_argument("--dates", default=None, help="Comma-separated YYYYMMDD dates to read (default: every file).")
     sc.add_argument("--steps", default=None, help="Comma-separated lead hours to read (default: every file).")
-    sc.add_argument("--overwrite", action="store_true", help="Write into a non-empty --out.")
+    sc.add_argument("--overwrite", action="store_true",
+                    help="Reuse a non-empty --out: its old contents move to <out>.replaced-<UTC time> first.")
     sc.add_argument("--no-plot", action="store_true", help="Tables only, no figures.")
     sc.add_argument("--dry-run", action="store_true", help="Print the resolved obs_points block as JSON and stop.")
 
@@ -157,10 +158,29 @@ def _score(args) -> Path:
         print(json.dumps({"predictions_dir": str(pred), "out": args.out, "run_label": label, "preset": args.preset,
                           "cache": args.cache, "obs_points": resolved}, indent=2, default=list))
         return Path(args.out)
+    import datetime as dt
+    import os
+
     from eval.evaluators.obs_points import plot as obs_plot
     from eval.evaluators.obs_points import run as obs_run
+    from eval.shared.edge_strip import configured, resolve_box_edge_deg, scan_edge_artefact
 
-    out = obs_run(pred, {}, cfg, output_dir=Path(args.out), overwrite=args.overwrite, run_label=label)
+    # the gate of `evaluate` (docs ablation note s21): with the box-edge strip off (box_edge_deg <= 0, e.g. the
+    # quaver preset) a regional run whose predictions carry the slot-head edge artefact is refused
+    if resolve_box_edge_deg(cfg) <= 0.0 and os.environ.get("EVAL_ALLOW_EDGE_ARTEFACT", "") != "1":
+        scan = scan_edge_artefact(pred)
+        if scan.get("artefact"):
+            raise SystemExit(f"obs score: box-edge artefact in {pred} ({scan.get('detail')}) and box_edge_deg = "
+                             f"{resolve_box_edge_deg(cfg):g}: edge stations would be contaminated. Use --set "
+                             "box_edge_deg=1, or EVAL_ALLOW_EDGE_ARTEFACT=1 to score anyway.")
+    out_dir = Path(args.out)
+    if args.overwrite and out_dir.exists() and any(out_dir.iterdir()):
+        # never delete (house rule): the old tables move aside, so no stale figure survives in --out
+        aside = out_dir.with_name(f"{out_dir.name}.replaced-{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%S}")
+        out_dir.rename(aside)
+        print(f"obs score: the previous contents of {out_dir} moved to {aside}")
+    with configured(cfg):
+        out = obs_run(pred, {}, cfg, output_dir=out_dir, overwrite=False, run_label=label)
     meta_path = Path(out) / "run_meta.json"
     if meta_path.exists():   # how this table was made, next to the evaluator's own provenance
         meta = json.loads(meta_path.read_text())
@@ -168,7 +188,8 @@ def _score(args) -> Path:
                              "add_region": list(args.add_region or []), "cache": args.cache}
         meta_path.write_text(json.dumps(meta, indent=2, default=str))
     if not args.no_plot:
-        obs_plot(out, {}, cfg, output_dir=out)
+        with configured(cfg):
+            obs_plot(out, {}, cfg, output_dir=out)
     print(f"obs score: wrote {out} (preset {args.preset})")
     return Path(out)
 

@@ -124,11 +124,11 @@ def track_kind(types) -> str | None:
     has one, else a provisional track, else None (spur tracks only). IBTrACS labels the provisional tracks of
     recent seasons 'PROVISIONAL' and, since 2025, also 'US-PROVISIONAL' (all West Pacific storms of July 2025;
     docs ledger 206): any type containing 'provisional' counts, plain 'provisional' first, then the others in
-    alphabetical order."""
+    alphabetical order; spur tracks (spur-*, PROVISIONAL_spur) never."""
     present = {str(t).strip().lower() for t in types}
     if "main" in present:
         return "main"
-    prov = sorted(t for t in present if "provisional" in t)
+    prov = sorted(t for t in present if "provisional" in t and "spur" not in t)   # PROVISIONAL_spur: never
     if "provisional" in prov:
         return "provisional"
     return prov[0] if prov else None

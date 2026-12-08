@@ -206,8 +206,11 @@ def _cli_command(
     lane: str,
     overrides: dict[str, Any] | None = None,
     ntasks_per_node: int = 1,
+    host: str | None = None,
 ) -> str:
-    """Render the ``python -m eval.cli`` invocation."""
+    """Render the ``python -m eval.cli`` invocation. A host given as a YAML path is passed on as ``--host <absolute
+    path>`` so that the job's own eval.cli resolves the same host as its header (a named host is not: the inner call
+    keeps resolving the lane's host for the stage, as before)."""
     # C8(ii): the renderer must NOT wrap `predict` in srun. cmd_predict is the
     # single owner of the predict srun (it derives --ntasks from
     # num_gpus_per_model and guards against nesting). Wrapping here too produced
@@ -237,6 +240,13 @@ def _cli_command(
     # Add override lines
     for part in override_parts:
         parts.append(part)
+
+    if host is not None and not (overrides and "--host" in overrides):
+        from eval.config.loader import host_file
+
+        path = host_file(host)
+        if path is not None:
+            parts.append(f"    --host {shlex.quote(str(path))} \\")
 
     # Final line: --lane (no trailing backslash)
     parts.append(f"    --lane {lane}")
@@ -321,7 +331,7 @@ def render_sbatch(
         ),
         _comment_block(lane, host, checkpoint, mode),
         _environment_block(host_cfg["environment_setup"], host_cfg["code_root"], predict_env=predict_env),
-        _cli_command(mode, checkpoint, lane, overrides, ntasks_per_node=ntasks_per_node),
+        _cli_command(mode, checkpoint, lane, overrides, ntasks_per_node=ntasks_per_node, host=host),
     ]
 
     # Append post-eval canonical placement for single-evaluator evaluate scripts

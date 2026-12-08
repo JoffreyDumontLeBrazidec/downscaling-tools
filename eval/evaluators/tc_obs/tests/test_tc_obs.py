@@ -360,3 +360,12 @@ def test_tc_set_keeps_a_storm_whose_only_track_is_us_provisional(tmp_path):
     assert best_track_at(b1, "franklin_2023", t)["pmin_hpa"] == best_track_at(b0, "franklin_2023", t)["pmin_hpa"]
     meta = json.loads((tmp_path / "c1" / "tc_meta.json").read_text())
     assert meta["provisional_events"] == ["franklin_2023"]
+
+
+def test_track_kind_never_takes_a_provisional_spur():
+    """Fable review of PR 81: 'PROVISIONAL_spur' contains 'provisional' and sorted ahead of 'us-provisional'."""
+    from eval.evaluators.tc_obs.core.reference import track_kind
+
+    assert track_kind(["PROVISIONAL_spur"]) is None
+    assert track_kind(["PROVISIONAL_spur", "US-PROVISIONAL"]) == "us-provisional"
+    assert track_kind(["spur-2025190N15130", "PROVISIONAL"]) == "provisional"

@@ -74,3 +74,54 @@ def test_obs_score_dry_run_and_bad_input(tmp_path):
     r = _cli("--predictions-dir", str(tmp_path), "--cache", str(tmp_path), "--out", str(tmp_path / "o"),
              "--set", "oops", "--dry-run")
     assert r.returncode != 0 and "KEY=VALUE" in r.stderr
+
+
+def test_set_refuses_unknown_keys_wraps_scalars_and_presets_stay_untouched():
+    """Fable review of PR 81: --set vars=tp became ['t', 'p'], dates=20250701 a TypeError, radius=0 was ignored."""
+    c = build_config("lane", parse_sets(["vars=tp", "dates=20250701", "steps=24"]))
+    assert c["vars"] == ["tp"] and c["dates"] == [20250701] and c["steps"] == [24]
+    assert resolve_config(c)["dates"] == ["20250701"]
+    with pytest.raises(ValueError, match="not an obs_points key"):
+        build_config("lane", parse_sets(["radius=0"]))
+    q = build_config("quaver")
+    q["regions"]["europe"][0] = -99.0
+    assert QUAVER_DOMAINS["europe"][0] == 35.0 and build_config("quaver")["regions"]["europe"][0] == 35.0
+
+
+def test_overwrite_moves_the_old_output_aside(tmp_path):
+    cache = _cache(tmp_path)
+    pred = _pred(tmp_path, "GOOD", 1.0, 0)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "stale_figure.png").write_text("old")
+    args = ["--predictions-dir", str(pred), "--cache", str(cache), "--out", str(out), "--set", "max_km=100",
+            "--set", "min_stations=20", "--set", "radii=[0]", "--no-plot"]
+    r = _cli(*args)
+    assert r.returncode != 0                                   # non-empty --out without --overwrite
+    r = _cli(*args, "--overwrite")
+    assert r.returncode == 0, r.stderr
+    assert not (out / "stale_figure.png").exists() and (out / "scores_per_date.csv").exists()
+    aside = [p for p in tmp_path.iterdir() if p.name.startswith("out.replaced-")]
+    assert len(aside) == 1 and (aside[0] / "stale_figure.png").read_text() == "old"
+
+
+def test_strip_off_is_refused_on_predictions_with_the_edge_artefact(tmp_path):
+    """Fable review of PR 81: evaluate gates obs_points when box_edge_deg <= 0 and the predictions carry the slot-head
+    edge artefact; obs score (quaver preset: box_edge_deg 0) must do the same."""
+    import numpy as np
+
+    from eval.shared.edge_strip import edge_distance_deg
+    from eval.shared.tests.test_edge_strip import _grid, _write
+
+    lat, lon = _grid()
+    de = edge_distance_deg(lat, lon)
+    rng = np.random.default_rng(0)
+    pred = tmp_path / "pred"
+    pred.mkdir()
+    for d in range(4):
+        tp = rng.uniform(0, 50, (3, lat.size))
+        tp[:, np.flatnonzero(de < 0.1)[:5]] = 830.0
+        _write(pred / f"predictions_2023010{d + 1}_step024.nc", lat, lon, tp)
+    r = _cli("--predictions-dir", str(pred), "--cache", str(tmp_path), "--out", str(tmp_path / "o"),
+             "--preset", "quaver")
+    assert r.returncode != 0 and "box-edge artefact" in r.stderr

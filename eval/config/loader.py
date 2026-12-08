@@ -411,21 +411,25 @@ def validate_lane_host_compatible(
     if allowed_hosts is None:
         return
     stage_text = f" stage '{stage}'" if stage else ""
-    if host_file(host_name) is not None:
-        # A host given as a file is the caller's own declaration (a cluster or sandbox the lane does not list,
-        # e.g. MN5 or a Leonardo read kit): warn, never refuse. Named hosts stay gated.
-        import logging
-
-        logging.getLogger("eval").warning(
-            "Lane '%s'%s lists hosts %s; running on the host file %s, which the lane does not vouch for "
-            "(MARS, FDB, metview or GPU needs of the stage are not checked).",
-            lane_name, stage_text, allowed_hosts, host_name)
-        return
     if not allowed_hosts:
         raise ConfigValidationError(
             f"Lane '{lane_name}'{stage_text} cannot be run as a single-host stage. "
             "Run prepare/predict and evaluate/scoreboard on their stage-specific hosts."
         )
+    path = host_file(host_name)
+    if path is not None and path.parent == (_CONFIG_DIR / "hosts").resolve():
+        host_name, path = path.stem, None    # a file of eval/config/hosts/ given by path is that named host: gated
+    if path is not None and host_name not in allowed_hosts:
+        # A host given as a file outside eval/config/hosts/ is the caller's own declaration (a cluster or sandbox
+        # the lane does not list, e.g. MN5 or a Leonardo read kit): warn, never refuse. A stage that cannot run on
+        # one host (empty list, above) and named hosts stay gated.
+        import logging
+
+        logging.getLogger("eval").warning(
+            "Lane '%s'%s lists hosts %s; running on the host file %s, which the lane does not vouch for "
+            "(MARS, FDB, metview or GPU needs of the stage are not checked).",
+            lane_name, stage_text, allowed_hosts, path)
+        return
     if host_name not in allowed_hosts:
         default_host = default_host_for_stage(lane_config, stage)
         suffix = f" Default host: {default_host}." if default_host else ""

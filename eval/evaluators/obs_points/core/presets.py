@@ -16,6 +16,7 @@ Presets
 """
 from __future__ import annotations
 
+import copy
 from typing import Any, Iterable
 
 QUAVER_DOMAINS = {
@@ -58,23 +59,40 @@ def parse_region(text: str) -> tuple[str, list[float] | None]:
     return name, vals
 
 
+# keys the obs_points block reads besides those resolve_config returns
+_EXTRA_KEYS = {"cache", "plot_regions", "run_label"}
+# keys whose value is a list: a scalar given with --set is wrapped (--set dates=20250701, --set vars=tp)
+_LIST_KEYS = {"vars", "dates", "steps", "radii", "thresholds", "wind_thresholds", "plot_regions"}
+
+
+def known_keys() -> set[str]:
+    from eval.evaluators.obs_points.runner import resolve_config
+
+    return set(resolve_config({})) | _EXTRA_KEYS
+
+
 def build_config(preset: str = "lane", sets: Iterable[tuple[str, Any]] = (), add_regions: Iterable[str] = (),
                  dates: Iterable[str] | None = None, steps: Iterable[int] | None = None) -> dict:
     """The obs_points block for ``runner.run``: the preset, then ``--set`` keys (whole values: a mapping or list
-    replaces the preset's), then the ``--add-region`` boxes added to the regions in force (the evaluator's
+    replaces the preset's; unknown keys are refused, a scalar for a list key is wrapped), then the ``--add-region`` boxes added to the regions in force (the evaluator's
     default regions when neither the preset nor --set gives any), then dates and steps."""
     if preset not in PRESETS:
         raise ValueError(f"unknown preset {preset!r}; choose from {sorted(PRESETS)}")
-    cfg = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v)
-           for k, v in PRESETS[preset].items()}
+    cfg = copy.deepcopy(PRESETS[preset])
+    known = known_keys()
     for key, value in sets:
-        cfg[str(key)] = value
+        key = str(key)
+        if key not in known:
+            raise ValueError(f"--set {key}: not an obs_points key; known keys: {sorted(known)}")
+        if key in _LIST_KEYS and value is not None and not isinstance(value, (list, tuple)):
+            value = [value]
+        cfg[key] = value
     extra = dict(parse_region(r) for r in add_regions)
     if extra:
         from eval.evaluators.obs_points.runner import DEFAULT_REGIONS
 
         base = cfg.get("regions")
-        cfg["regions"] = {**(dict(DEFAULT_REGIONS) if base is None else dict(base)), **extra}
+        cfg["regions"] = {**copy.deepcopy(DEFAULT_REGIONS if base is None else base), **extra}
     if dates:
         cfg["dates"] = [str(d) for d in dates]
     if steps:
