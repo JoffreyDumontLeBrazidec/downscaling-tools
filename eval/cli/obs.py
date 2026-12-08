@@ -210,7 +210,8 @@ def _score(args) -> Path:
         # an input lies inside --out when its folder or any of its files (through links) does
         inputs = [("--predictions-dir", pred), ("--cache", cache_dir)]
         inputs += [("--predictions-dir", p.path.resolve()) for p in picked]
-        inputs += [("--cache", f.resolve()) for f in cache_dir.iterdir() if f.is_file()]   # not an --out in it
+        # the cache's files and its own analysis/ folder (obs fetch reuses the GRIBs there); not an --out inside it
+        inputs += [("--cache", f.resolve()) for f in cache_dir.iterdir() if f.is_file() or f.name == "analysis"]
         for name, path in inputs:
             if path == out_dir or out_dir in path.parents:
                 fail(f"{name} {path} lies inside --out {out_dir}; choose another --out")

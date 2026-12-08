@@ -130,7 +130,7 @@ def parse_sets(raw: Iterable[str] | None) -> list[tuple[str, Any]]:
         if not text:
             out.append((key, None))
         elif key in _TEXT_KEYS:                   # comma-split as text by build_config; [024, 048] too (no octal)
-            if text.startswith("[") and text.endswith("]"):
+            if key in _LIST_KEYS and text.startswith("[") and text.endswith("]"):   # run_label=[ema] stays text
                 text = ",".join(v.strip().strip("'\"") for v in text[1:-1].split(","))
             out.append((key, text))
         else:

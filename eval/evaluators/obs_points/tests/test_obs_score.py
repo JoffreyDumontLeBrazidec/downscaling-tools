@@ -398,3 +398,9 @@ def test_out_inside_the_cache_can_be_rerun(tmp_path):
     for extra in ([], ["--overwrite"]):
         _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(cache / "scores"), *extra, *_SMALL)
     assert (cache / "scores" / "summary.csv").exists()
+    (cache / "analysis").mkdir()
+    (cache / "analysis" / "an_2025070112_O1280.grib").write_text("g")
+    with pytest.raises(SystemExit, match="lies inside --out"):
+        _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(cache / "analysis"), "--overwrite",
+              *_SMALL)
+    assert build_config("lane", parse_sets(["run_label=[ema] vs [raw]"]))["run_label"] == "[ema] vs [raw]"
