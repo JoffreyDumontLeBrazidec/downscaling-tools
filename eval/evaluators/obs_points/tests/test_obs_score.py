@@ -157,7 +157,7 @@ def test_overwrite_never_moves_inputs_or_moves_before_the_inputs_are_checked(tmp
     assert not [p for p in tmp_path.iterdir() if p.name.startswith("out.replaced-")]
 
 
-def test_env_override_scores_artefact_files_and_records_it(tmp_path, monkeypatch):
+def test_env_override_scores_artefact_files(tmp_path):
     import os
 
     import numpy as np
@@ -181,3 +181,83 @@ def test_env_override_scores_artefact_files_and_records_it(tmp_path, monkeypatch
     # strip on (lane preset, box_edge_deg default 1): no gate
     r = _cli("--predictions-dir", str(pred), "--cache", str(tmp_path), "--out", str(tmp_path / "o2"), "--no-plot")
     assert "box-edge artefact" not in r.stderr
+
+
+_SMALL = ["--set", "max_km=100", "--set", "min_stations=20", "--set", "radii=[0]", "--no-plot"]
+
+
+def _main(*args):
+    from eval.cli import main
+    main(["obs", "score", *args])
+
+
+def test_a_failed_run_leaves_out_untouched(tmp_path, monkeypatch):
+    """Third Fable review: --overwrite moved --out before the run, so a run that failed on its content (no prediction
+    for --dates, a bad height column, ...) left the old tables moved aside and nothing in their place."""
+    cache = _cache(tmp_path)
+    pred = _pred(tmp_path, "GOOD", 1.0, 0)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "old.txt").write_text("x")
+    with pytest.raises(SystemExit, match="no prediction file"):
+        _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(out), "--overwrite",
+              "--dates", "20990101", *_SMALL)
+
+    def boom(*a, output_dir, **k):
+        Path(output_dir).mkdir(parents=True)
+        (Path(output_dir) / "partial.csv").write_text("p")
+        raise KeyError("model_height_column")
+
+    monkeypatch.setattr(obs_points, "run", boom)
+    with pytest.raises(SystemExit, match="unchanged"):
+        _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(out), "--overwrite", *_SMALL)
+    assert (out / "old.txt").exists() and not (out / "partial.csv").exists()
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith("out.replaced-")]
+    assert [p for p in tmp_path.iterdir() if p.name.startswith(".out.obs-score-")]   # kept, never deleted
+
+
+def test_out_dot_and_a_cache_symlinked_inside_out(tmp_path, monkeypatch):
+    cache = _cache(tmp_path)
+    pred = _pred(tmp_path, "GOOD", 1.0, 0)
+    out = tmp_path / "o"
+    out.mkdir()
+    monkeypatch.chdir(out)
+    _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", ".", *_SMALL)
+    assert (out / "summary.csv").exists()
+    monkeypatch.chdir(tmp_path)
+    (out / "cachelink").symlink_to(cache, target_is_directory=True)
+    _main("--predictions-dir", str(pred), "--cache", str(out / "cachelink"), "--out", str(out), "--overwrite",
+          *_SMALL)
+    meta = json.loads((out / "run_meta.json").read_text())
+    assert meta["obs_score"]["cache"] == str(cache.resolve()) and (out / "summary.csv").exists()
+
+
+def test_edge_scan_crash_and_env_override_are_recorded(tmp_path, monkeypatch):
+    import eval.shared.edge_strip as es
+
+    cache = _cache(tmp_path)
+    pred = _pred(tmp_path, "GOOD", 1.0, 0)
+
+    def crash(_):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(es, "scan_edge_artefact", crash)
+    _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(tmp_path / "a"),
+          "--set", "box_edge_deg=0", *_SMALL)
+    edge = json.loads((tmp_path / "a" / "run_meta.json").read_text())["obs_score"]["edge"]
+    assert edge["scan"]["detail"].startswith("scan failed") and edge["box_edge_deg"] == 0.0
+    monkeypatch.setattr(es, "scan_edge_artefact", lambda _: {"checked": 4, "artefact": True, "detail": "x"})
+    with pytest.raises(SystemExit, match="box-edge artefact"):
+        _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(tmp_path / "b"),
+              "--set", "box_edge_deg=0", *_SMALL)
+    monkeypatch.setenv("EVAL_ALLOW_EDGE_ARTEFACT", "1")
+    _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(tmp_path / "b"),
+          "--set", "box_edge_deg=0", *_SMALL)
+    edge = json.loads((tmp_path / "b" / "run_meta.json").read_text())["obs_score"]["edge"]
+    assert edge["allowed_by_env"] is True and edge["scan"]["artefact"] is True
+
+
+def test_empty_set_turns_a_mapping_or_switch_off_and_a_list_back_to_default():
+    c = build_config("quaver", parse_sets(["height_classes=", "seeps=", "radii="]))
+    r = resolve_config(c)
+    assert r["height_classes"] == {} and r["seeps"] is False and "radii" not in c

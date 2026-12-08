@@ -74,7 +74,7 @@ def known_keys() -> set[str]:
 def build_config(preset: str = "lane", sets: Iterable[tuple[str, Any]] = (), add_regions: Iterable[str] = (),
                  dates: Iterable[str] | None = None, steps: Iterable[int] | None = None) -> dict:
     """The obs_points block for ``runner.run``: the preset, then ``--set`` keys (whole values: a mapping or list
-    replaces the preset's; unknown keys are refused, a scalar or a comma string for a list key becomes a list, an empty value restores the default), then the ``--add-region`` boxes added to the regions in force (the evaluator's
+    replaces the preset's; unknown keys are refused, a scalar or a comma string for a list key becomes a list, an empty value on a list key restores the default, on another key it is null), then the ``--add-region`` boxes added to the regions in force (the evaluator's
     default regions when neither the preset nor --set gives any), then dates and steps."""
     if preset not in PRESETS:
         raise ValueError(f"unknown preset {preset!r}; choose from {sorted(PRESETS)}")
@@ -84,7 +84,7 @@ def build_config(preset: str = "lane", sets: Iterable[tuple[str, Any]] = (), add
         key = str(key)
         if key not in known:
             raise ValueError(f"--set {key}: not an obs_points key; known keys: {sorted(known)}")
-        if value is None:                     # --set KEY= : back to the evaluator's default
+        if value is None and key in _LIST_KEYS:   # --set vars= : back to the evaluator's default list
             cfg.pop(key, None)
             continue
         if key in _LIST_KEYS and isinstance(value, str):

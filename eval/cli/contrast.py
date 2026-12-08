@@ -66,8 +66,9 @@ def run(args: argparse.Namespace) -> None:
                         f"\"{args.unit} >= '20250701'\")") if isinstance(exc, TypeError) else ""
                 raise ValueError(f"--where {args.where!r} failed: {exc}{hint}") from exc
             if df.empty:
-                raise ValueError(f"--where {args.where!r} keeps no line (the --unit column {args.unit!r} is text: "
-                                 f"quote dates, e.g. \"{args.unit} == '20250701'\")")
+                hint = (f" (the --unit column {args.unit!r} is text: quote dates, e.g. \"{args.unit} == '20250701'\")"
+                        if args.unit in args.where else "")
+                raise ValueError(f"--where {args.where!r} keeps no line{hint}")
         if args.long:
             row_col, _, value_col = args.long.partition(":")
             keys = _csv(args.keys)

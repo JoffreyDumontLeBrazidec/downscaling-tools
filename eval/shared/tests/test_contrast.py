@@ -162,3 +162,21 @@ def test_cli_where_that_keeps_nothing_is_an_error(tmp_path):
     r = subprocess.run([sys.executable, "-m", "eval.cli", "contrast", str(src), "--ref", "ENS9", "--cols", "A",
                         "--where", "nosuchcol > 1"], capture_output=True, text=True, cwd=CODE_ROOT)
     assert r.returncode != 0 and "is text" not in r.stderr and "Traceback" not in r.stderr
+
+
+def test_chain_blocks_come_from_the_dates_a_pair_really_has():
+    """Third Fable review: chain labels were cut before the NaN drop, so a date missing for one column still bridged
+    two of its chains (1 and 9 July, 8 days apart, joined through 5 July)."""
+    dates = ["20250701", "20250705", "20250709", "20250720", "20250730"]
+    rows = [{"date": d, "A": np.nan if d == "20250705" else float(i), "B": float(i), "R": 0.0}
+            for i, d in enumerate(dates)]
+    tab = contrast(pd.DataFrame(rows), ["A", "B"], "R", block_rule="chain").set_index("row")
+    assert tab.loc["A", "n_units"] == 4 and tab.loc["B", "n_units"] == 3
+
+
+def test_cli_where_hint_only_names_the_unit_column_when_it_is_filtered(tmp_path):
+    src = tmp_path / "wide.csv"
+    _cases().to_csv(src, index=False)
+    r = subprocess.run([sys.executable, "-m", "eval.cli", "contrast", str(src), "--ref", "ENS9", "--cols", "A",
+                        "--where", "A > 1e9"], capture_output=True, text=True, cwd=CODE_ROOT)
+    assert r.returncode != 0 and "keeps no line" in r.stderr and "is text" not in r.stderr
