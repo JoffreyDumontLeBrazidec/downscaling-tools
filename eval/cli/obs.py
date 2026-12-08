@@ -8,6 +8,9 @@
                   the ECMWF operational tracker (HRES and ENS) for the given dates, decoded from MARS BUFR.
     obs fetch-imerg  Atos (or ac6-100) only. IMERG Final V07B 12 h precipitation on the E2 O1280 points for the
                   given dates and leads, one small netCDF file for the obs_imerg evaluator.
+    obs score     Any cluster, no lane, no host. Station scores of a predictions directory against a cache: the
+                  obs_points evaluator with a preset (lane defaults, or quaver: the conformity-test settings) plus
+                  --set KEY=VALUE and --add-region boxes. Same runner and outputs as evaluate --only obs_points.
     obs compare   Any cluster. Paired comparison of two obs_points (or obs_imerg) results (run A minus run B), date by
                   date: mean difference, SE over dates and date wins, as paired_runs.csv, paired_runs.md
                   and figures.
@@ -60,6 +63,26 @@ def register(subparsers) -> argparse.ArgumentParser:
     i = sub.add_parser("fetch-imerg", help="IMERG 12 h precipitation cut on the E2 points (Atos only).",
                        description=imerg_fetch.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     imerg_fetch.add_args(i)
+
+    from eval.evaluators.obs_points.core import presets
+    sc = sub.add_parser("score", help="Station scores of a predictions directory, no lane or host (obs_points).",
+                        description=presets.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sc.add_argument("--predictions-dir", required=True, help="Directory of predictions_<date>_step<NNN>.nc files.")
+    sc.add_argument("--cache", required=True, help="Observation cache directory (written by obs fetch).")
+    sc.add_argument("--out", required=True, help="Output directory (the obs_points tables, summary.md, figures).")
+    sc.add_argument("--run-label", default=None, help="Label of the model row (default: the predictions folder name).")
+    sc.add_argument("--preset", default="lane", choices=sorted(presets.PRESETS),
+                    help="lane = the evaluator's defaults; quaver = the conformity-test settings (see above).")
+    sc.add_argument("--set", action="append", default=None, metavar="KEY=VALUE", dest="sets",
+                    help="One obs_points key, VALUE read as YAML, e.g. --set input_height_column=h_o320_eefh "
+                         "--set 'radii=[0]'. Repeatable; applied after the preset.")
+    sc.add_argument("--add-region", action="append", default=None, metavar="NAME=LAT0,LAT1,LON0,LON1",
+                    help="An extra region (bounds included, lon -180..180), added to the regions in force. Repeatable.")
+    sc.add_argument("--dates", default=None, help="Comma-separated YYYYMMDD dates to read (default: every file).")
+    sc.add_argument("--steps", default=None, help="Comma-separated lead hours to read (default: every file).")
+    sc.add_argument("--overwrite", action="store_true", help="Write into a non-empty --out.")
+    sc.add_argument("--no-plot", action="store_true", help="Tables only, no figures.")
+    sc.add_argument("--dry-run", action="store_true", help="Print the resolved obs_points block as JSON and stop.")
 
     c = sub.add_parser("compare", help="Paired comparison of two obs_points (or obs_imerg) results (A minus B).")
     c.add_argument("--a", default=None, help="Results directory of run A (holds scores_per_date.csv); not needed "
@@ -115,7 +138,45 @@ def _compare(args) -> None:
     print(f"wrote {out / 'paired_runs.csv'} and {len(written)} figure files in {out}")
 
 
+def _score(args) -> Path:
+    from eval.evaluators.obs_points.core.presets import build_config, parse_sets
+
+    try:
+        cfg = build_config(args.preset, parse_sets(args.sets), args.add_region or (),
+                           dates=args.dates.split(",") if args.dates else None,
+                           steps=[int(v) for v in args.steps.split(",")] if args.steps else None)
+    except ValueError as exc:
+        raise SystemExit(f"obs score: {exc}") from exc
+    cfg["cache"] = args.cache
+    pred = Path(args.predictions_dir).expanduser()
+    label = args.run_label or pred.resolve().name
+    if args.dry_run:
+        from eval.evaluators.obs_points.runner import resolve_config
+
+        resolved = resolve_config(cfg)
+        print(json.dumps({"predictions_dir": str(pred), "out": args.out, "run_label": label, "preset": args.preset,
+                          "cache": args.cache, "obs_points": resolved}, indent=2, default=list))
+        return Path(args.out)
+    from eval.evaluators.obs_points import plot as obs_plot
+    from eval.evaluators.obs_points import run as obs_run
+
+    out = obs_run(pred, {}, cfg, output_dir=Path(args.out), overwrite=args.overwrite, run_label=label)
+    meta_path = Path(out) / "run_meta.json"
+    if meta_path.exists():   # how this table was made, next to the evaluator's own provenance
+        meta = json.loads(meta_path.read_text())
+        meta["obs_score"] = {"preset": args.preset, "sets": list(args.sets or []),
+                             "add_region": list(args.add_region or []), "cache": args.cache}
+        meta_path.write_text(json.dumps(meta, indent=2, default=str))
+    if not args.no_plot:
+        obs_plot(out, {}, cfg, output_dir=out)
+    print(f"obs score: wrote {out} (preset {args.preset})")
+    return Path(out)
+
+
 def run(args: argparse.Namespace) -> None:
+    if args.obs_cmd == "score":
+        _score(args)
+        return
     if args.obs_cmd == "fetch":
         from eval.evaluators.obs_points.core.fetch import run_from_args
         out = run_from_args(args)

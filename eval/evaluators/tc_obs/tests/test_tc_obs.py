@@ -322,3 +322,41 @@ def test_summary_md_with_an_input_row_of_two_kinds(tmp_path):
     write_summary_md(summ, pr, {"run_label": "G300", "note": "test", "events": ["lowell_2026"], "log": []}, path)
     text = path.read_text()
     assert "| input |" in text and "| input (single field) |" in text
+
+
+def test_track_kind_prefers_main_then_provisional_then_us_provisional():
+    from eval.evaluators.tc_obs.core.reference import track_kind
+
+    assert track_kind(["main", "provisional", "spur-x"]) == "main"
+    assert track_kind([" PROVISIONAL ", "US-PROVISIONAL"]) == "provisional"
+    assert track_kind(["US-PROVISIONAL"]) == "us-provisional"
+    assert track_kind(["spur-2023232N13300"]) is None
+
+
+def test_tc_set_keeps_a_storm_whose_only_track_is_us_provisional(tmp_path):
+    """Ledger 206 (7 Dec 2026): IBTrACS labels the West Pacific storms of July 2025 US-PROVISIONAL; tc-set dropped
+    them (6 storms / 18 cases instead of 15 / 109 on the AIFS-ENS read; S24 lost ANCHA). Franklin relabelled
+    US-PROVISIONAL must give the same event, case and best track as the main track."""
+    from eval.evaluators.tc_obs.core.reference import build_tc_set, load_cache
+
+    lines = SAMPLE.read_text().splitlines(keepends=True)
+    head = lines[0].rstrip("\n").split(",")
+    k = head.index("TRACK_TYPE")
+    out = lines[:2]
+    for ln in lines[2:]:
+        f = ln.rstrip("\n").split(",")
+        if len(f) > k and f[5].strip() == "FRANKLIN" and f[k].strip() == "main":
+            f[k] = "US-PROVISIONAL"
+        out.append(",".join(f) + "\n")
+    relabelled = tmp_path / "ibtracs_usprov.csv"
+    relabelled.write_text("".join(out))
+
+    ref = build_tc_set(SAMPLE, ["20230828"], [24], tmp_path / "e0", tmp_path / "c0")
+    got = build_tc_set(relabelled, ["20230828"], [24], tmp_path / "e1", tmp_path / "c1")
+    assert list(got.event) == list(ref.event) == ["franklin_2023"]
+    assert got.track_type.iloc[0] == "us-provisional" and got.cases.iloc[0] == ref.cases.iloc[0] == 1
+    b0, b1 = load_cache(tmp_path / "c0")[0], load_cache(tmp_path / "c1")[0]
+    t = pd.Timestamp("2023-08-29").to_pydatetime()
+    assert best_track_at(b1, "franklin_2023", t)["pmin_hpa"] == best_track_at(b0, "franklin_2023", t)["pmin_hpa"]
+    meta = json.loads((tmp_path / "c1" / "tc_meta.json").read_text())
+    assert meta["provisional_events"] == ["franklin_2023"]

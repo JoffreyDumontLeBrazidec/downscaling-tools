@@ -1,0 +1,76 @@
+"""eval.cli obs score: the obs_points runner without a lane or host. Its tables equal a direct runner.run call with
+the same block (what the docs kits did by hand), the quaver preset resolves to the conformity-test settings, and
+--set / --add-region compose as documented."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from eval.evaluators import obs_points
+from eval.evaluators.obs_points.core.presets import QUAVER_DOMAINS, build_config, parse_region, parse_sets
+from eval.evaluators.obs_points.runner import DEFAULT_REGIONS, resolve_config
+from eval.evaluators.obs_points.tests.test_obs_points import _cache, _pred
+
+CODE_ROOT = Path(__file__).resolve().parents[4]
+
+
+def _cli(*args):
+    return subprocess.run([sys.executable, "-m", "eval.cli", "obs", "score", *args], capture_output=True, text=True,
+                          cwd=CODE_ROOT)
+
+
+def test_quaver_preset_is_the_conformity_test_block():
+    c = resolve_config(build_config("quaver"))
+    assert c["regions"] == {"all": None, **QUAVER_DOMAINS}
+    assert (c["weighting"], c["density_population"], c["station_set"]) == ("station_density", "all", "per_row")
+    assert c["radii"] == (0.0,) and c["seeps"] is False and c["height_classes"] == {} and c["box_edge_deg"] == 0.0
+    assert c["lapse_rate"] == 0.0065 and c["min_stations"] == 30
+
+
+def test_lane_preset_is_the_evaluator_default_and_sets_and_regions_compose():
+    assert resolve_config(build_config("lane")) == resolve_config({})
+    c = build_config("lane", parse_sets(["radii=[0]", "seeps=false", "input_height_column=h_o320_eefh"]),
+                     ["box_inner=11,69,-79,39", "globe=all"], dates=["20230101"], steps=[24])
+    assert c["radii"] == [0] and c["seeps"] is False and c["input_height_column"] == "h_o320_eefh"
+    assert c["regions"] == {**DEFAULT_REGIONS, "box_inner": [11.0, 69.0, -79.0, 39.0], "globe": None}
+    assert c["dates"] == ["20230101"] and c["steps"] == [24]
+    q = build_config("quaver", add_regions=["x=0,10,0,10"])
+    assert q["regions"] == {"all": None, **QUAVER_DOMAINS, "x": [0.0, 10.0, 0.0, 10.0]}
+    assert "x" not in build_config("quaver")["regions"]          # presets are copied, never mutated
+    with pytest.raises(ValueError):
+        parse_region("bad=10,0,0,10")
+    with pytest.raises(ValueError):
+        build_config("nope")
+
+
+def test_obs_score_equals_a_direct_runner_call(tmp_path):
+    cache = _cache(tmp_path)
+    pred = _pred(tmp_path, "GOOD", 1.0, 0)
+    block = {"max_km": 100.0, "min_stations": 20, "radii": [0], "regions": {"all": None, "north": [45, 60, -20, 20]}}
+    direct = obs_points.run(pred, {}, {**block, "cache": str(cache)}, output_dir=tmp_path / "direct", run_label="GOOD")
+    r = _cli("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(tmp_path / "cli"),
+             "--set", "max_km=100", "--set", "min_stations=20", "--set", "radii=[0]",
+             "--set", "regions={all: null}", "--add-region", "north=45,60,-20,20", "--no-plot")
+    assert r.returncode == 0, r.stderr
+    for name in ("scores_per_date.csv", "summary.csv", "paired.csv"):
+        a = pd.read_csv(Path(direct) / name)
+        b = pd.read_csv(tmp_path / "cli" / name)
+        pd.testing.assert_frame_equal(a, b)
+    meta = json.loads((tmp_path / "cli" / "run_meta.json").read_text())
+    assert meta["obs_score"]["preset"] == "lane" and meta["obs_score"]["add_region"] == ["north=45,60,-20,20"]
+
+
+def test_obs_score_dry_run_and_bad_input(tmp_path):
+    r = _cli("--predictions-dir", str(tmp_path), "--cache", str(tmp_path), "--out", str(tmp_path / "o"),
+             "--preset", "quaver", "--set", "input_height_column=h_o320_eefo_48r1", "--dry-run")
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout)["obs_points"]
+    assert got["input_height_column"] == "h_o320_eefo_48r1" and got["regions"]["n.hem"] == [20.0, 90.0, -180.0, 180.0]
+    r = _cli("--predictions-dir", str(tmp_path), "--cache", str(tmp_path), "--out", str(tmp_path / "o"),
+             "--set", "oops", "--dry-run")
+    assert r.returncode != 0 and "KEY=VALUE" in r.stderr
