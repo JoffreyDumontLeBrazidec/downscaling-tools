@@ -277,7 +277,10 @@ def test_set_steps_text_run_label_and_refused_cache():
     --set cache was silently overridden by --cache."""
     assert build_config("lane", parse_sets(["steps=024"]))["steps"] == ["024"]
     assert resolve_config(build_config("lane", parse_sets(["steps=024,048", "dates=20250701"]))) ["steps"] == [24, 48]
-    assert build_config("lane", parse_sets(["steps=[24]"]))["steps"] == [24]
+    assert build_config("lane", parse_sets(["steps=[24]"]))["steps"] == ["24"]
+    assert resolve_config(build_config("lane", parse_sets(["steps=[024, '048']"])))["steps"] == [24, 48]
+    with pytest.raises(ValueError, match="names no value"):
+        build_config("lane", parse_sets(["dates=[]"]))
     with pytest.raises(ValueError, match="not an obs_points key"):
         build_config("lane", parse_sets(["cache=/x"]))
 
@@ -386,3 +389,12 @@ def test_a_double_fault_never_overwrites_a_table(tmp_path, monkeypatch):
         _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(out), "--overwrite", *_SMALL)
     aside = [p for p in tmp_path.iterdir() if p.name.startswith("out.replaced-")]
     assert (out / "paired.csv").read_text() != "old" and (aside[0] / "paired.csv").read_text() == "old"
+
+
+def test_out_inside_the_cache_can_be_rerun(tmp_path):
+    """Seventh Fable review: --out <cache>/scores was refused on the --overwrite rerun (the cache listed it)."""
+    cache = _cache(tmp_path)
+    pred = _pred(tmp_path, "GOOD", 1.0, 0)
+    for extra in ([], ["--overwrite"]):
+        _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(cache / "scores"), *extra, *_SMALL)
+    assert (cache / "scores" / "summary.csv").exists()

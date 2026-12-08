@@ -66,7 +66,7 @@ _EXTRA_KEYS = {"plot_regions", "run_label"}
 _LIST_KEYS = {"vars", "dates", "steps", "radii", "thresholds", "wind_thresholds", "plot_regions"}
 # keys where an empty --set value means off (height_classes={} , switches False); on every other key it means default
 _OFF_KEYS = {"height_classes": {}, "seeps": False, "competitor_ensembles": False, "native_input": False}
-# keys read as plain text, not YAML scalars, unless written as [..]: --set steps=024 is step 24 (not octal 20),
+# keys read as plain text, not YAML scalars, also inside [..]: --set steps=024 or [024] is step 24 (not octal 20),
 # run_label=2026-12-08 stays text (not a date), weighting=off is refused (not YAML False, which fell back to a default)
 _TEXT_KEYS = {"dates", "steps", "run_label", "weighting", "station_set", "density_population", "tp_obs_var",
               "model_height_column", "input_height_column"}
@@ -129,8 +129,10 @@ def parse_sets(raw: Iterable[str] | None) -> list[tuple[str, Any]]:
         key, text = key.strip(), value.strip()
         if not text:
             out.append((key, None))
-        elif key in _TEXT_KEYS and not text.startswith("["):
-            out.append((key, text))               # comma-split as text by build_config
+        elif key in _TEXT_KEYS:                   # comma-split as text by build_config; [024, 048] too (no octal)
+            if text.startswith("[") and text.endswith("]"):
+                text = ",".join(v.strip().strip("'\"") for v in text[1:-1].split(","))
+            out.append((key, text))
         else:
             out.append((key, yaml.safe_load(value)))
     return out
