@@ -119,6 +119,21 @@ def _noaa_frame(x, event):
                          "source": "noaa_ibtracs_csv"}).reset_index(drop=True)
 
 
+def track_kind(types) -> str | None:
+    """The track one storm (SID) is read from, given the lower-cased TRACK_TYPE values of its rows: 'main' when it
+    has one, else a provisional track, else None (spur tracks only). IBTrACS labels the provisional tracks of
+    recent seasons 'PROVISIONAL' and, since 2025, also 'US-PROVISIONAL' (all West Pacific storms of July 2025;
+    docs ledger 206): any type containing 'provisional' counts, plain 'provisional' first, then the others in
+    alphabetical order."""
+    present = {str(t).strip().lower() for t in types}
+    if "main" in present:
+        return "main"
+    prov = sorted(t for t in present if "provisional" in t)
+    if "provisional" in prov:
+        return "provisional"
+    return prov[0] if prov else None
+
+
 def build_tc_set(noaa_csv, base_dates, leads, events_dir, cache_dir, *, margin_deg: float = 4.0,
                  max_pmin_hpa: float | None = None, min_cases: int = 1):
     """Event files and a best-track cache for EVERY storm of a period, from a NOAA IBTrACS CSV alone.
@@ -127,7 +142,8 @@ def build_tc_set(noaa_csv, base_dates, leads, events_dir, cache_dir, *, margin_d
     event files: every storm with a best-track fix at a valid time becomes one event ``<name>_<year>``
     (``sid_<SID>_<year>`` when unnamed) with box = its fixes at the valid times +- ``margin_deg`` and
     base_dates = the dates that have such a fix. A storm's 'main' track is used when the file has one, else
-    its PROVISIONAL track (recent seasons; ``track_type`` in best_track.csv says which); spur tracks never.
+    its provisional track (PROVISIONAL, else US-PROVISIONAL; ``track_kind``; ``track_type`` in best_track.csv says
+    which); spur tracks never.
     ``max_pmin_hpa`` keeps only storms that reach it at a valid time; ``min_cases`` drops storms with fewer
     (date, lead) cases. Writes ``events_dir/<event>.yaml`` and ``cache_dir/{best_track.csv,tc_meta.json}``
     (no tracker files: enough for tc_structure's best-track anchor and the suite's IBTrACS curves).
@@ -144,7 +160,7 @@ def build_tc_set(noaa_csv, base_dates, leads, events_dir, cache_dir, *, margin_d
     x["_type"] = x["TRACK_TYPE"].str.strip().str.lower() if "TRACK_TYPE" in x else "main"
     rows, frames = [], []
     for sid, g in x.groupby("SID"):
-        kind = "main" if (g._type == "main").any() else "provisional" if (g._type == "provisional").any() else None
+        kind = track_kind(g._type)
         if kind is None:
             continue
         g = g[g._type == kind]
@@ -185,7 +201,7 @@ def build_tc_set(noaa_csv, base_dates, leads, events_dir, cache_dir, *, margin_d
                 "created": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "host": socket.gethostname(),
                 "noaa_csv": str(noaa_csv), "base_dates": [b.strftime("%Y%m%d") for b in bases],
                 "leads": [int(l) for l in leads], "margin_deg": margin_deg, "events": out.to_dict("records"),
-                "provisional_events": sorted(out[out.track_type == "provisional"].event)}
+                "provisional_events": sorted(out[out.track_type.str.contains("provisional")].event)}
         (Path(cache_dir) / "tc_meta.json").write_text(json.dumps(meta, indent=2))
     return out
 

@@ -355,8 +355,19 @@ def load_lane(name: str, overrides: dict | None = None) -> dict:
     return config
 
 
+def host_file(name: str) -> Path | None:
+    """The YAML file of a host given by path (``--host /path/to/mn5.yaml``), or None for a named host of
+    ``eval/config/hosts/``. A name ending in .yaml or .yml, or holding a path separator, is a path."""
+    text = str(name)
+    if text.endswith((".yaml", ".yml")) or "/" in text:
+        return Path(text).expanduser().resolve()
+    return None
+
+
 def load_host(name: str, overrides: dict | None = None) -> dict:
-    path = _CONFIG_DIR / "hosts" / f"{name}.yaml"
+    """A host configuration: a name in eval/config/hosts/ or the path of a host YAML file anywhere (an ad-hoc
+    cluster or sandbox, no repository patch needed; same keys and validation as the files of hosts/)."""
+    path = host_file(name) or _CONFIG_DIR / "hosts" / f"{name}.yaml"
     if not path.exists():
         raise FileNotFoundError(f"Host config not found: {path}")
     config = _load_yaml(path)
@@ -400,6 +411,16 @@ def validate_lane_host_compatible(
     if allowed_hosts is None:
         return
     stage_text = f" stage '{stage}'" if stage else ""
+    if host_file(host_name) is not None:
+        # A host given as a file is the caller's own declaration (a cluster or sandbox the lane does not list,
+        # e.g. MN5 or a Leonardo read kit): warn, never refuse. Named hosts stay gated.
+        import logging
+
+        logging.getLogger("eval").warning(
+            "Lane '%s'%s lists hosts %s; running on the host file %s, which the lane does not vouch for "
+            "(MARS, FDB, metview or GPU needs of the stage are not checked).",
+            lane_name, stage_text, allowed_hosts, host_name)
+        return
     if not allowed_hosts:
         raise ConfigValidationError(
             f"Lane '{lane_name}'{stage_text} cannot be run as a single-host stage. "

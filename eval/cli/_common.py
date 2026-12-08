@@ -72,7 +72,9 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--host", default=None,
-        help=f"Host config name in eval/config/hosts/ (default: the lane's host for this command, else {DEFAULT_HOST}).",
+        help=(f"Host config name in eval/config/hosts/ (default: the lane's host for this command, else {DEFAULT_HOST}), "
+              "or the path of a host YAML file (an unlisted cluster or sandbox: warns instead of refusing when the "
+              "lane does not list it)."),
     )
     parser.add_argument(
         "--dry-run", action="store_true", default=False,
@@ -252,10 +254,12 @@ def _resolve_output_dir(host_config: dict, lane_name: str) -> Path:
 
 def _config_file_paths(lane_name: str, host_name: str) -> dict:
     """Return paths to the YAML config files that were loaded."""
+    from eval.config.loader import host_file
+
     config_dir = Path(__file__).resolve().parents[1] / "config"
     return {
         "lane": str(config_dir / "lanes" / f"{lane_name}.yaml"),
-        "host": str(config_dir / "hosts" / f"{host_name}.yaml"),
+        "host": str(host_file(host_name) or config_dir / "hosts" / f"{host_name}.yaml"),
     }
 
 

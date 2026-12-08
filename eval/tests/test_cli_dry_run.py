@@ -611,3 +611,43 @@ def test_cli_tctracker_dry_run():
     assert '"target_count": 1' in result.stdout
     assert '"expver": "j761"' in result.stdout
     assert '"tag": "j761_20230826_00_m001_o320_tracks"' in result.stdout
+
+
+def test_cli_evaluate_on_a_host_file_warns_instead_of_refusing(tmp_path):
+    """A host given as a YAML path (MN5, a Leonardo read kit) is the caller's declaration: an unlisted host file
+    warns and runs; the same host by name stays refused (test above). The effective config records the file."""
+    import yaml
+
+    host = yaml.safe_load((Path(CODE_ROOT) / "eval" / "config" / "hosts" / "atos_ag.yaml").read_text())
+    host_path = tmp_path / "mn5_kit.yaml"
+    host_path.write_text(yaml.safe_dump(host))
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "eval.cli", "evaluate",
+            "--dry-run",
+            "--lane", "o320_o1280",
+            "--host", str(host_path),
+            "--predictions-dir", str(tmp_path),
+        ],
+        capture_output=True, text=True, env=_cli_env(), cwd=CODE_ROOT,
+    )
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    assert "does not vouch for" in result.stderr
+    assert str(host_path) in result.stdout
+
+
+def test_load_host_reads_a_yaml_path_and_validates_it(tmp_path):
+    import yaml
+
+    from eval.config.loader import ConfigValidationError, host_file, load_host
+
+    assert host_file("atos_ac") is None and host_file("./x.yaml") is not None
+    good = yaml.safe_load((Path(CODE_ROOT) / "eval" / "config" / "hosts" / "jupiter.yaml").read_text())
+    (tmp_path / "ok.yaml").write_text(yaml.safe_dump(good))
+    assert load_host(str(tmp_path / "ok.yaml"))["code_root"] == good["code_root"]
+    del good["scheduler"]
+    (tmp_path / "bad.yaml").write_text(yaml.safe_dump(good))
+    with pytest.raises(ConfigValidationError):
+        load_host(str(tmp_path / "bad.yaml"))
+    with pytest.raises(FileNotFoundError):
+        load_host(str(tmp_path / "missing.yaml"))
