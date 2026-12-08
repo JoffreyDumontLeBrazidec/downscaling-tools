@@ -40,6 +40,16 @@ tropical cyclone tracks, figures, maintenance), and `python -m eval.cli <command
 what it resolved without running it. `python -m eval.cli config <lane>` prints a
 lane's configuration after its `base:` chain is merged.
 
+### Before writing a kit
+
+Three needs that agents used to meet with hand-written scripts have commands (8 Dec 2026):
+
+| Need | Command |
+|---|---|
+| Station scores of a predictions folder on any cluster, any settings | `python -m eval.cli obs score --predictions-dir <dir> --cache <obs cache> --out <dir> [--preset quaver] [--set KEY=VALUE] [--add-region NAME=lat0,lat1,lon0,lon1]` (the obs_points runner, no lane, no host, no monkeypatching) |
+| A difference against a reference with its date-jackknife SE, cases, units and units won | `python -m eval.cli contrast <cases.csv> --ref <row> [--cols ...] [--by lead] [--stat diff\|pct] [--blocks date\|chain\|fixed5]` (wide table, or `--long row:value --keys ...`) |
+| A lane command on a cluster or sandbox the lane does not list (MN5, a read kit) | `--host /path/to/host.yaml`: same keys as `eval/config/hosts/`; it warns instead of refusing, no repository patch |
+
 ## Directory map
 
 | Directory | What it holds |

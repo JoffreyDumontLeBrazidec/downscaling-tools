@@ -8,7 +8,7 @@ Groups (see ``python -m eval.cli --help``):
 
     discovery    list, describe
     pipeline     run, predict, prepare, evaluate, judge, scoreboard
-    comparison   evolution
+    comparison   evolution, contrast
     tc_tracks    tctracker, tccompare
     observations obs (fetch, compare, ...)
     figures      zoom_maps, map_video, spectra, suite
@@ -31,7 +31,7 @@ from eval.cli._common import ALL_EVALUATORS, DEFAULT_HOST, GROUP_TITLES, Command
 # Modules that publish commands, in the order they appear in the help.
 _COMMAND_MODULES = (
     "discover", "run", "predict", "prepare", "evaluate", "judge", "scoreboard",
-    "evolution", "tctracker", "tccompare", "obs", "zoom_maps", "map_video", "spectra", "suite",
+    "evolution", "contrast", "tctracker", "tccompare", "obs", "zoom_maps", "map_video", "spectra", "suite",
     "final_battery", "verdict", "prepml_cleanup", "lane_config", "retired",
 )
 
