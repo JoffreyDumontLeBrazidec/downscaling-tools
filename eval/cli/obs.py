@@ -24,7 +24,7 @@ import argparse
 import json
 from pathlib import Path
 
-from eval.cli._common import Command
+from eval.cli._common import LOG, Command
 
 SUMMARY = "Fetch observation caches (Atos) and compare two runs against observations."
 
@@ -140,40 +140,63 @@ def _compare(args) -> None:
 
 
 def _score(args) -> Path:
+    import datetime as dt
+    import os
+
     from eval.evaluators.obs_points.core.presets import build_config, parse_sets
+    from eval.evaluators.obs_points.core.stations import resolve_cache
+    from eval.evaluators.obs_points.runner import resolve_config
 
     try:
         cfg = build_config(args.preset, parse_sets(args.sets), args.add_region or (),
                            dates=args.dates.split(",") if args.dates else None,
                            steps=[int(v) for v in args.steps.split(",")] if args.steps else None)
-    except ValueError as exc:
+        cfg["cache"] = args.cache
+        resolved = resolve_config(cfg)     # every --set value is checked here, before anything moves
+    except (ValueError, TypeError) as exc:
         raise SystemExit(f"obs score: {exc}") from exc
-    cfg["cache"] = args.cache
-    pred = Path(args.predictions_dir).expanduser()
-    label = args.run_label or pred.resolve().name
+    pred = Path(args.predictions_dir).expanduser().resolve()
+    label = args.run_label or pred.name
     if args.dry_run:
-        from eval.evaluators.obs_points.runner import resolve_config
-
-        resolved = resolve_config(cfg)
         print(json.dumps({"predictions_dir": str(pred), "out": args.out, "run_label": label, "preset": args.preset,
                           "cache": args.cache, "obs_points": resolved}, indent=2, default=list))
         return Path(args.out)
-    import datetime as dt
-    import os
 
     from eval.evaluators.obs_points import plot as obs_plot
     from eval.evaluators.obs_points import run as obs_run
     from eval.shared.edge_strip import configured, resolve_box_edge_deg, scan_edge_artefact
 
+    # inputs first: a bad cache or an empty predictions folder must fail before --overwrite moves anything
+    try:
+        cache_dir = resolve_cache(args.cache).resolve()
+    except (FileNotFoundError, ValueError) as exc:
+        raise SystemExit(f"obs score: {exc}") from exc
+    if not any(pred.glob("predictions_*.nc")):
+        raise SystemExit(f"obs score: no predictions_*.nc files in {pred}")
+    out_dir = Path(args.out).expanduser().resolve()
+    for name, path in (("--predictions-dir", pred), ("--cache", cache_dir)):
+        if path == out_dir or out_dir in path.parents:
+            raise SystemExit(f"obs score: {name} {path} lies inside --out {out_dir}; choose another --out")
+
     # the gate of `evaluate` (docs ablation note s21): with the box-edge strip off (box_edge_deg <= 0, e.g. the
     # quaver preset) a regional run whose predictions carry the slot-head edge artefact is refused
-    if resolve_box_edge_deg(cfg) <= 0.0 and os.environ.get("EVAL_ALLOW_EDGE_ARTEFACT", "") != "1":
-        scan = scan_edge_artefact(pred)
-        if scan.get("artefact"):
-            raise SystemExit(f"obs score: box-edge artefact in {pred} ({scan.get('detail')}) and box_edge_deg = "
-                             f"{resolve_box_edge_deg(cfg):g}: edge stations would be contaminated. Use --set "
+    allow = os.environ.get("EVAL_ALLOW_EDGE_ARTEFACT", "") == "1"
+    strip = resolve_box_edge_deg(cfg)
+    edge = {"box_edge_deg": strip, "allowed_by_env": allow, "scan": None}
+    if strip <= 0.0:
+        try:
+            edge["scan"] = scan_edge_artefact(pred)
+        except Exception as exc:  # noqa: BLE001 - as evaluate: a scan failure must not block the run
+            LOG.warning("edge-artefact scan failed (non-fatal): %s", exc)
+            edge["scan"] = {"checked": 0, "artefact": False, "detail": f"scan failed: {exc}"}
+        if edge["scan"].get("artefact") and not allow:
+            raise SystemExit(f"obs score: box-edge artefact in {pred} ({edge['scan'].get('detail')}) and "
+                             f"box_edge_deg = {strip:g}: edge stations would be contaminated. Use --set "
                              "box_edge_deg=1, or EVAL_ALLOW_EDGE_ARTEFACT=1 to score anyway.")
-    out_dir = Path(args.out)
+        if edge["scan"].get("artefact"):
+            LOG.warning("obs score: box-edge artefact in %s; EVAL_ALLOW_EDGE_ARTEFACT=1, so edge stations are "
+                        "CONTAMINATED", pred)
+
     if args.overwrite and out_dir.exists() and any(out_dir.iterdir()):
         # never delete (house rule): the old tables move aside, so no stale figure survives in --out
         aside = out_dir.with_name(f"{out_dir.name}.replaced-{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%S}")
@@ -185,7 +208,7 @@ def _score(args) -> Path:
     if meta_path.exists():   # how this table was made, next to the evaluator's own provenance
         meta = json.loads(meta_path.read_text())
         meta["obs_score"] = {"preset": args.preset, "sets": list(args.sets or []),
-                             "add_region": list(args.add_region or []), "cache": args.cache}
+                             "add_region": list(args.add_region or []), "cache": str(cache_dir), "edge": edge}
         meta_path.write_text(json.dumps(meta, indent=2, default=str))
     if not args.no_plot:
         with configured(cfg):

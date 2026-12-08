@@ -62,8 +62,12 @@ def run(args: argparse.Namespace) -> None:
             try:
                 df = df.query(args.where)
             except Exception as exc:  # noqa: BLE001 - any pandas query error is a usage error here
-                raise ValueError(f"--where {args.where!r} failed: {exc} (the --unit column {args.unit!r} is text: "
-                                 f"compare it with quoted values, e.g. \"{args.unit} >= '20250701'\")") from exc
+                hint = (f" (the --unit column {args.unit!r} is text: compare it with quoted values, e.g. "
+                        f"\"{args.unit} >= '20250701'\")") if isinstance(exc, TypeError) else ""
+                raise ValueError(f"--where {args.where!r} failed: {exc}{hint}") from exc
+            if df.empty:
+                raise ValueError(f"--where {args.where!r} keeps no line (the --unit column {args.unit!r} is text: "
+                                 f"quote dates, e.g. \"{args.unit} == '20250701'\")")
         if args.long:
             row_col, _, value_col = args.long.partition(":")
             keys = _csv(args.keys)

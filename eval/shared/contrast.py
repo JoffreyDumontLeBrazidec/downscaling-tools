@@ -41,7 +41,7 @@ def contrast(df, cols: Iterable[str], ref: str, *, unit_col: str = "date", block
 
     ``case_keys``: average the lines of the same case (e.g. sid, date: the members or leads of one storm date)
     so that a case is one line, after dropping the lines where the column or the reference is missing (pairs
-    first, then the mean). Block labels come from every date of the table. ``n_cases`` says how many entered."""
+    first, then the mean). Block labels: fixed5 and date from every date of the table, chain from each group's dates. ``n_cases`` says how many entered."""
     import pandas as pd
 
     if stat not in ("diff", "pct"):
@@ -53,13 +53,15 @@ def contrast(df, cols: Iterable[str], ref: str, *, unit_col: str = "date", block
         raise ValueError(f"columns not in the table: {missing}; it has {list(df.columns)}")
     d = df.copy()
     d[unit_col] = d[unit_col].astype(str)
-    # one block label per date, from the whole table: every group and column cut the dates the same way
-    lab = blocks(d[unit_col].unique(), block_rule)
+    # block labels before any NaN drop, so every column of a group is cut the same way: fixed5 and date from the
+    # whole table (calendar blocks); chain from each group's own dates (another group's dates must not merge them)
+    lab_all = None if block_rule == "chain" else blocks(d[unit_col].unique(), block_rule)
     sign = -1.0 if higher_better else 1.0
     out = []
     groups = d.groupby(list(by), dropna=False, sort=True) if by else [((), d)]
     for gkey, g in groups:
         gkey = gkey if isinstance(gkey, tuple) else (gkey,)
+        lab = lab_all if lab_all is not None else blocks(g[unit_col].unique(), block_rule)
         for col in cols:
             # pair first, then average: a case keeps only the lines where both the row and the reference exist
             c = g[list(dict.fromkeys([unit_col, *case_keys, col, ref]))].dropna(subset=[col, ref])

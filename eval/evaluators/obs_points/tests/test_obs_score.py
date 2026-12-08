@@ -125,3 +125,59 @@ def test_strip_off_is_refused_on_predictions_with_the_edge_artefact(tmp_path):
     r = _cli("--predictions-dir", str(pred), "--cache", str(tmp_path), "--out", str(tmp_path / "o"),
              "--preset", "quaver")
     assert r.returncode != 0 and "box-edge artefact" in r.stderr
+
+
+def test_set_comma_lists_empty_values_and_bad_values_are_usage_errors(tmp_path):
+    """Second Fable review: --set steps=24,48 and vars= gave tracebacks; bad mappings too."""
+    c = build_config("lane", parse_sets(["steps=24,48", "vars=tp,2t", "radii=0"]))
+    assert c["steps"] == ["24", "48"] and resolve_config(c)["steps"] == [24, 48] and c["vars"] == ["tp", "2t"]
+    assert "vars" not in build_config("lane", parse_sets(["vars=tp", "vars="]))
+    for bad in ("regions=europe", "box_edge_deg=abc", "weighting=nope"):
+        r = _cli("--predictions-dir", str(tmp_path), "--cache", str(tmp_path), "--out", str(tmp_path / "o"),
+                 "--set", bad, "--dry-run")
+        assert r.returncode != 0 and "Traceback" not in r.stderr and "obs score:" in r.stderr, bad
+
+
+def test_overwrite_never_moves_inputs_or_moves_before_the_inputs_are_checked(tmp_path):
+    """Second Fable review: --overwrite renamed an --out that held the predictions, and moved --out before a bad
+    --cache failed."""
+    cache = _cache(tmp_path)
+    run = tmp_path / "run"
+    run.mkdir()
+    pred = _pred(run, "predictions", 1.0, 0)
+    (run / "old.txt").write_text("x")
+    r = _cli("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(run), "--overwrite", "--no-plot")
+    assert r.returncode != 0 and "inside --out" in r.stderr and (run / "old.txt").exists()
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "old.txt").write_text("x")
+    r = _cli("--predictions-dir", str(pred), "--cache", str(tmp_path / "missing"), "--out", str(out),
+             "--overwrite", "--no-plot")
+    assert r.returncode != 0 and "Traceback" not in r.stderr and (out / "old.txt").exists()
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith("out.replaced-")]
+
+
+def test_env_override_scores_artefact_files_and_records_it(tmp_path, monkeypatch):
+    import os
+
+    import numpy as np
+
+    from eval.shared.edge_strip import edge_distance_deg
+    from eval.shared.tests.test_edge_strip import _grid, _write
+
+    lat, lon = _grid()
+    de = edge_distance_deg(lat, lon)
+    pred = tmp_path / "pred"
+    pred.mkdir()
+    for d in range(4):
+        tp = np.full((3, lat.size), 5.0)
+        tp[:, np.flatnonzero(de < 0.1)[:5]] = 830.0
+        _write(pred / f"predictions_2023010{d + 1}_step024.nc", lat, lon, tp)
+    env = dict(os.environ, EVAL_ALLOW_EDGE_ARTEFACT="1")
+    r = subprocess.run([sys.executable, "-m", "eval.cli", "obs", "score", "--predictions-dir", str(pred), "--cache",
+                        str(tmp_path), "--out", str(tmp_path / "o"), "--preset", "quaver", "--no-plot"],
+                       capture_output=True, text=True, cwd=CODE_ROOT, env=env)
+    assert "CONTAMINATED" in r.stderr and "edge stations would be contaminated" not in r.stderr
+    # strip on (lane preset, box_edge_deg default 1): no gate
+    r = _cli("--predictions-dir", str(pred), "--cache", str(tmp_path), "--out", str(tmp_path / "o2"), "--no-plot")
+    assert "box-edge artefact" not in r.stderr

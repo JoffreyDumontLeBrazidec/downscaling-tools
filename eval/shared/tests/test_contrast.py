@@ -143,3 +143,22 @@ def test_cli_wide_table_needs_cols_and_where_errors_are_clean(tmp_path):
     r = subprocess.run([sys.executable, "-m", "eval.cli", "contrast", str(src), "--ref", "ENS9", "--cols", "A",
                         "--where", "date >= '20230905'"], capture_output=True, text=True, cwd=CODE_ROOT)
     assert r.returncode == 0, r.stderr
+
+
+def test_chain_blocks_come_from_each_groups_own_dates():
+    """Second Fable review: whole-table chain labels merged lead 24's dates 10 days apart through lead 48's dates."""
+    rows = [{"date": d, "lead": 24, "A": float(i), "R": 0.0} for i, d in enumerate(["20250701", "20250711", "20250721"])]
+    rows += [{"date": d, "lead": 48, "A": 1.0, "R": 0.0} for d in ("20250706", "20250716")]
+    tab = contrast(pd.DataFrame(rows), ["A"], "R", by=["lead"], block_rule="chain").set_index("lead")
+    assert tab.loc[24, "n_units"] == 3 and np.isfinite(tab.loc[24, "se"]) and tab.loc[48, "n_units"] == 2
+
+
+def test_cli_where_that_keeps_nothing_is_an_error(tmp_path):
+    src = tmp_path / "wide.csv"
+    _cases().to_csv(src, index=False)
+    r = subprocess.run([sys.executable, "-m", "eval.cli", "contrast", str(src), "--ref", "ENS9", "--cols", "A",
+                        "--where", "date == 20230901"], capture_output=True, text=True, cwd=CODE_ROOT)
+    assert r.returncode != 0 and "keeps no line" in r.stderr
+    r = subprocess.run([sys.executable, "-m", "eval.cli", "contrast", str(src), "--ref", "ENS9", "--cols", "A",
+                        "--where", "nosuchcol > 1"], capture_output=True, text=True, cwd=CODE_ROOT)
+    assert r.returncode != 0 and "is text" not in r.stderr and "Traceback" not in r.stderr
