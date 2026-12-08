@@ -154,17 +154,19 @@ def _score(args) -> Path:
 
     try:
         cfg = build_config(args.preset, parse_sets(args.sets), args.add_region or (),
-                           dates=args.dates.split(",") if args.dates else None,
+                           dates=[d.strip() for d in args.dates.split(",") if d.strip()] if args.dates else None,
                            steps=[int(v) for v in args.steps.split(",")] if args.steps else None)
         cfg["cache"] = args.cache
         resolved = resolve_config(cfg)     # the --set values resolve_config can check
     except (ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError) as exc:
         raise SystemExit(f"obs score: {exc}") from exc
     pred = Path(args.predictions_dir).expanduser().resolve()
-    label = args.run_label or cfg.pop("run_label", None) or pred.name
+    set_label = cfg.pop("run_label", None)     # one label for tables and figures (plot() would prefer the --set one)
+    label = args.run_label or set_label or pred.name
     if args.dry_run:
         print(json.dumps({"predictions_dir": str(pred), "out": args.out, "run_label": label, "preset": args.preset,
-                          "cache": args.cache, "obs_points": resolved}, indent=2, default=list))
+                          "cache": args.cache, "obs_points": resolved}, indent=2,
+                         default=lambda o: list(o) if isinstance(o, (set, tuple, frozenset)) else str(o)))
         return Path(args.out)
 
     from eval.evaluators.obs_points import plot as obs_plot
@@ -183,13 +185,21 @@ def _score(args) -> Path:
     if not picked:   # the runner's own selection, so the message comes before any work
         raise SystemExit(f"obs score: no prediction file in {pred} matches dates={resolved['dates'] or 'all'} "
                          f"steps={resolved['steps'] or 'all'}")
+    for what, asked, found in (("date", resolved["dates"], {p.date for p in picked}),
+                               ("step", resolved["steps"], {p.step for p in picked})):
+        if asked and set(asked) - found:   # checks warn: score what exists, say what was asked and is missing
+            LOG.warning("obs score: no prediction file for %s(s) %s in %s", what, sorted(set(asked) - found), pred)
     out_dir = Path(args.out).expanduser().resolve()
     if out_dir.exists() and not out_dir.is_dir():
         raise SystemExit(f"obs score: --out {out_dir} is a file, not a directory")
     for name, path in (("--predictions-dir", pred), ("--cache", cache_dir)):
         if path == out_dir or out_dir in path.parents:
             raise SystemExit(f"obs score: {name} {path} lies inside --out {out_dir}; choose another --out")
-    if out_dir.exists() and any(out_dir.iterdir()) and not args.overwrite:
+    try:
+        out_full = out_dir.exists() and any(out_dir.iterdir())
+    except OSError as exc:
+        raise SystemExit(f"obs score: cannot read --out {out_dir} ({exc})") from exc
+    if out_full and not args.overwrite:
         raise SystemExit(f"obs score: --out {out_dir} is not empty; add --overwrite (the old contents move aside "
                          "once the new tables are written)")
     cfg["cache"] = str(cache_dir)     # the resolved directory, whatever --out does later
@@ -219,8 +229,12 @@ def _score(args) -> Path:
     import tempfile
 
     stamp = f"{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%S}"
-    out_dir.parent.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.obs-score-{stamp}-", dir=out_dir.parent))
+    try:
+        out_dir.parent.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.obs-score-{stamp}-", dir=out_dir.parent))
+    except OSError as exc:
+        raise SystemExit(f"obs score: cannot create the work folder beside --out in {out_dir.parent} ({exc}); "
+                         "the run scores there and moves the tables into --out on success") from exc
     try:
         with configured(cfg):
             obs_run(pred, {}, cfg, output_dir=work, overwrite=False, run_label=label)
@@ -235,6 +249,7 @@ def _score(args) -> Path:
     except Exception as exc:  # noqa: BLE001 - report, keep --out untouched
         raise SystemExit(f"obs score: scoring failed ({type(exc).__name__}: {exc}); --out {out_dir} is unchanged, "
                          f"partial output in {work}") from exc
+    moves, aside = [], None     # every rename done, so a failure midway can put everything back
     try:
         out_dir.mkdir(exist_ok=True)
         old = sorted(out_dir.iterdir())
@@ -249,13 +264,32 @@ def _score(args) -> Path:
             aside.mkdir()
             for entry in old:
                 entry.rename(aside / entry.name)
-            print(f"obs score: the previous contents of {out_dir} moved to {aside}")
+                moves.append((entry, aside / entry.name))
         for entry in sorted(work.iterdir()):
             entry.rename(out_dir / entry.name)
-        work.rmdir()     # the empty temporary folder this run made
+            moves.append((entry, out_dir / entry.name))
     except OSError as exc:
+        undone = []
+        for src, dst in reversed(moves):     # best effort: --out back as it was, the new tables back in work
+            try:
+                dst.rename(src)
+            except OSError as back:
+                undone.append(f"{dst} ({back})")
+        if aside is not None and not undone:
+            try:
+                aside.rmdir()                 # the empty folder this run made
+            except OSError:
+                pass
+        state = (f"--out {out_dir} is as it was" if not undone else
+                 f"could not put back: {'; '.join(undone)}; old entries are in {aside}")
         raise SystemExit(f"obs score: the tables are complete in {work} but could not be moved into {out_dir} "
-                         f"({exc})") from exc
+                         f"({exc}); {state}") from exc
+    if aside is not None:
+        print(f"obs score: the previous contents of {out_dir} moved to {aside}")
+    try:
+        work.rmdir()     # the empty temporary folder this run made
+    except OSError:
+        pass
     print(f"obs score: wrote {out_dir} (preset {args.preset})")
     return out_dir
 

@@ -294,3 +294,48 @@ def test_run_label_set_and_out_that_is_a_file(tmp_path):
     with pytest.raises(SystemExit, match="obs score:"):
         _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(tmp_path / "x"),
               "--set", "min_stations=.inf", "--dry-run")
+
+
+def test_a_failed_swap_puts_everything_back(tmp_path, monkeypatch):
+    """Fifth Fable review: one entry of --out that cannot move (a colleague's folder) left --out half emptied."""
+    cache = _cache(tmp_path)
+    pred = _pred(tmp_path, "GOOD", 1.0, 0)
+    out = tmp_path / "out"
+    (out / "m_colleague").mkdir(parents=True)
+    for name in ("a_old.csv", "z_old.csv"):
+        (out / name).write_text("old")
+    real = Path.rename
+
+    def rename(self, target):
+        if self.name == "m_colleague":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    with pytest.raises(SystemExit, match="is as it was"):
+        _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(out), "--overwrite", *_SMALL)
+    assert sorted(p.name for p in out.iterdir()) == ["a_old.csv", "m_colleague", "z_old.csv"]
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith("out.replaced-")]
+    work = [p for p in tmp_path.iterdir() if p.name.startswith(".out.obs-score-")]
+    assert len(work) == 1 and (work[0] / "summary.csv").exists()     # the finished tables, kept
+
+
+def test_work_folder_errors_labels_dates_and_text_keys(tmp_path, capsys):
+    cache = _cache(tmp_path)
+    pred = _pred(tmp_path, "GOOD", 1.0, 0)
+    (tmp_path / "afile").write_text("x")
+    with pytest.raises(SystemExit, match="cannot create the work folder"):
+        _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(tmp_path / "afile" / "sub"),
+              *_SMALL)
+    _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(tmp_path / "o"), "--run-label", "A",
+          "--set", "run_label=B", *_SMALL)
+    assert json.loads((tmp_path / "o" / "run_meta.json").read_text())["run_label"] == "A"
+    capsys.readouterr()
+    _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(tmp_path / "x"),
+          "--set", "run_label=2026-12-08", "--set", "regions={a: 2026-12-08}", "--dry-run")
+    assert json.loads(capsys.readouterr().out)["obs_points"]["regions"]["a"] == "2026-12-08"
+    assert build_config("lane", parse_sets(["run_label=2026-12-08"]))["run_label"] == "2026-12-08"
+    assert build_config("lane", parse_sets(["dates=20230101, 20230111"]))["dates"] == ["20230101", "20230111"]
+    with pytest.raises(SystemExit, match="weighting"):
+        _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(tmp_path / "x"),
+              "--set", "weighting=off", "--dry-run")
