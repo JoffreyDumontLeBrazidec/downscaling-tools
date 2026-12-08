@@ -28,13 +28,12 @@ done
 echo "stores linked $nok of $M24_NDATES"
 for o in $M24_S24N/grib/orography_O320_eefo_*.grib; do ln -sf $o $N/grib/; done
 # S24 lists inputs (found 7 Dec 2026): the XSET-1 folder's IBTrACS extract and station scan (scan_gz = whole 2024, 732 windows)
-X1=/ec/res4/scratch/ecm5702/agent-work/20261116-extremes-set
-sc=$X1/scan_gz; ib=$X1/ibtracs_2024_2025_extract.csv.gz; [ -d $sc ] || sc=""; [ -f $ib ] || ib=""
+sc=$M24_SCAN; ib=$M24_IBTRACS; [ -d $sc ] || sc=""; [ -f $ib ] || ib=""   # per set, m24_env.sh (n23: own extract and scan, m24_scan.sbatch)
 echo "scan dir: ${sc:-NOT FOUND} ibtracs: ${ib:-NOT FOUND} (S24 make_s24_lists inputs; find them in the S24 log if not found)"
 if [[ -n "$sc" && -n "$ib" ]]; then
   module load python3 >/dev/null 2>&1 || true
   # make_s24_lists.py reads its TC/rain lead window from XSET_LEADS: without it, leads 12..72 only (7 Dec 2026 bug, S24 reproduced byte-identical with it)
-  XSET_LEADS=$M24_LEADS python3 $R/dt_branch/kits/20261117-baselines/s24/make_s24_lists.py --ibtracs $ib --scan $sc --out $N/lists --month $M24_MONTH --tag $M24_SET
+  XSET_LEADS=$M24_LEADS python3 $R/dt_branch/kits/20261117-baselines/s24/make_s24_lists.py --ibtracs $ib --scan $sc --out $N/lists --month $M24_MONTH --tag $M24_SET --scan-glob "exceed_${M24_MONTH:0:4}*.csv*"
   cat $N/lists/${M24_SET}_lists.json | head -12
 fi
 echo "SETUP_DONE $M24_SET $(date -u +%FT%TZ)"

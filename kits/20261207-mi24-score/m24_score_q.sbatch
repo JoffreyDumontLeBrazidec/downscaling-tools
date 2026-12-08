@@ -9,7 +9,7 @@
 # Gate: refuses unless both rows hold <ndates> x 20 files and the cache is done. Ends M24_Q_DONE.
 # Usage: sbatch -o <N>/logs/%x-%j.out m24_score_q.sbatch <set>
 set +u; ulimit -c 0
-K=$(dirname "$(readlink -f "${BASH_SOURCE[0]:-$0}")"); [[ -f $K/m24_env.sh ]] || K=/ec/res4/scratch/ecm5702/agent-work/20261207-mi24-score/kit
+K=$(dirname "$(readlink -f "${BASH_SOURCE[0]:-$0}")"); [[ -f $K/m24_env.sh ]] || { K=/ec/res4/scratch/ecm5702/agent-work/20261207-mi24-score/kit; [[ "${1:-}" == n23 ]] && K=/ec/res4/scratch/ecm5702/agent-work/20261208-mi-n23/kit; }
 source $K/m24_env.sh "$1"; N=$M24_N; want=$((M24_NDATES * 20))
 export TMPDIR=$N/tmp/$SLURM_JOB_ID PYTHONPATH=$M24_DT TZ=UTC OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4
 mkdir -p $TMPDIR $N/scores_q $N/logs; cd $M24_DT

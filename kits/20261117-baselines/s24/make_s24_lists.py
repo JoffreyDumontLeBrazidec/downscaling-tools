@@ -44,6 +44,7 @@ def main():
     ap.add_argument("--scan", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--month", default="202409", help="YYYYMM: every day of that month, 00 UTC (7 Dec 2026: J24 202401, JUL24 202407)")
+    ap.add_argument("--scan-glob", default="exceed_2024*.csv*", help="scan files read in --scan (8 Dec 2026: N23 needs exceed_2023*)")
     ap.add_argument("--tag", default="s24", help="file names dates_<tag>.csv, <tag>_lists.json")
     a = ap.parse_args()
     global DATES
@@ -80,7 +81,7 @@ def main():
                         len(storms[sid]), ";".join(storms[sid])])
     # heavy-rain events of the 30 dates
     rows, seen = defaultdict(list), set()
-    for fn in sorted(Path(a.scan).glob("exceed_2024*.csv*")):
+    for fn in sorted(Path(a.scan).glob(a.scan_glob)):
         op = gzip.open if fn.name.endswith(".gz") else open
         with op(fn, "rt", newline="") as f:
             for r in csv.DictReader(f):

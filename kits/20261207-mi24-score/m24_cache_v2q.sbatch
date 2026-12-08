@@ -8,7 +8,7 @@
 # tp <= 900 mm, an O1280 + an_o320 analysis columns), all days of the month, leads 12..240, then the eefo O320 48r1 height.
 # Usage (any dir): sbatch -o <N>/logs/%x-%j.out m24_cache_v2q.sbatch <set>. Ends CACHE_V2Q_DONE.
 set -eo pipefail
-K=$(dirname "$(readlink -f "${BASH_SOURCE[0]:-$0}")"); [[ -f $K/m24_env.sh ]] || K=/ec/res4/scratch/ecm5702/agent-work/20261207-mi24-score/kit
+K=$(dirname "$(readlink -f "${BASH_SOURCE[0]:-$0}")"); [[ -f $K/m24_env.sh ]] || { K=/ec/res4/scratch/ecm5702/agent-work/20261207-mi24-score/kit; [[ "${1:-}" == n23 ]] && K=/ec/res4/scratch/ecm5702/agent-work/20261208-mi-n23/kit; }
 source $K/m24_env.sh "$1"; C=$M24_N/cache/${M24_SET}_v2q
 module load python3 vtb ecmwf-toolbox
 export TMPDIR=$M24_N/tmp/$SLURM_JOB_ID; mkdir -p "$TMPDIR" "$C"
