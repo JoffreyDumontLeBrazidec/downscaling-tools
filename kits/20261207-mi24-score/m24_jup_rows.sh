@@ -5,7 +5,7 @@
 # Usage: bash m24_jup_rows.sh <set: j24|jul24> [ROW=GL512_450k]. Ends ROWS_DONE <set> n=<files> (want ndates x 20).
 set +u
 SET=${1:?set}; ROW=${2:-GL512_450k}
-case $SET in j24) M=202401 ;; jul24) M=202407 ;; *) echo "FATAL set $SET"; exit 2 ;; esac
+case $SET in j24) M=202401 ;; jul24) M=202407 ;; n23) M=202311 ;; *) echo "FATAL set $SET"; exit 2 ;; esac
 J=/e/data1/jureap-data/ecmwf/users/jdumont
 K=$J/agent-work/20261125-s24-set/downscaling-tools/kits/20261117-baselines/s25/mi_to_rows.py
 OUT=$J/outputs/${SET}_20261207; MI=$J/outputs/month_inference_$SET/rows/$ROW; mkdir -p $OUT/logs

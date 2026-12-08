@@ -1,7 +1,7 @@
 # Sourced by every m24 script (7 Dec 2026, thread "Score the 2024 paper months"). Usage: source m24_env.sh <set: j24|jul24|s24>
 # Set = an IFS-48r1 month of the month-inference kit (mi_set.sh). Everything goes under one Atos scratch root.
 M24_SET=${1:?set j24|jul24}
-case $M24_SET in j24) M24_MONTH=202401 ;; jul24) M24_MONTH=202407 ;; s24) M24_MONTH=202409 ;; *) echo "FATAL set $M24_SET" >&2; return 2 ;; esac
+case $M24_SET in j24) M24_MONTH=202401 ;; jul24) M24_MONTH=202407 ;; s24) M24_MONTH=202409 ;; n23) M24_MONTH=202311 ;; *) echo "FATAL set $M24_SET" >&2; return 2 ;; esac
 M24_ROOT=/ec/res4/scratch/ecm5702/agent-work/20261207-mi24-score
 M24_N=$M24_ROOT/$M24_SET                       # XSET_WORK of the set (xset_set.env, grib/, stores/, rows/, scores_q/, cards_q/)
 M24_DT=$M24_ROOT/dt_main                       # downscaling-tools main at 51bf4c0 (PR 65, quaver-way obs_points) = S24 rescore code
