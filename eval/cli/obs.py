@@ -76,8 +76,8 @@ def register(subparsers) -> argparse.ArgumentParser:
     sc.add_argument("--set", action="append", default=None, metavar="KEY=VALUE", dest="sets",
                     help="One obs_points key, VALUE read as YAML, e.g. --set input_height_column=h_o320_eefh "
                          "--set 'radii=[0]' --set steps=24,48. Repeatable; applied after the preset. Unknown keys "
-                         "are refused; an empty VALUE on a list key (vars, dates, steps, radii, ...) restores its "
-                         "default, on any other key it is null (e.g. --set height_classes= turns the classes off).")
+                         "are refused (the cache comes from --cache). An empty VALUE restores the default, except on "
+                         "height_classes, seeps, competitor_ensembles and native_input, which it turns off.")
     sc.add_argument("--add-region", action="append", default=None, metavar="NAME=LAT0,LAT1,LON0,LON1",
                     help="An extra region (bounds included, lon -180..180), added to the regions in force. Repeatable.")
     sc.add_argument("--dates", default=None, help="Comma-separated YYYYMMDD dates to read (default: every file).")
@@ -158,10 +158,10 @@ def _score(args) -> Path:
                            steps=[int(v) for v in args.steps.split(",")] if args.steps else None)
         cfg["cache"] = args.cache
         resolved = resolve_config(cfg)     # the --set values resolve_config can check
-    except (ValueError, TypeError, AttributeError, yaml.YAMLError) as exc:
+    except (ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError) as exc:
         raise SystemExit(f"obs score: {exc}") from exc
     pred = Path(args.predictions_dir).expanduser().resolve()
-    label = args.run_label or pred.name
+    label = args.run_label or cfg.pop("run_label", None) or pred.name
     if args.dry_run:
         print(json.dumps({"predictions_dir": str(pred), "out": args.out, "run_label": label, "preset": args.preset,
                           "cache": args.cache, "obs_points": resolved}, indent=2, default=list))
@@ -184,6 +184,8 @@ def _score(args) -> Path:
         raise SystemExit(f"obs score: no prediction file in {pred} matches dates={resolved['dates'] or 'all'} "
                          f"steps={resolved['steps'] or 'all'}")
     out_dir = Path(args.out).expanduser().resolve()
+    if out_dir.exists() and not out_dir.is_dir():
+        raise SystemExit(f"obs score: --out {out_dir} is a file, not a directory")
     for name, path in (("--predictions-dir", pred), ("--cache", cache_dir)):
         if path == out_dir or out_dir in path.parents:
             raise SystemExit(f"obs score: {name} {path} lies inside --out {out_dir}; choose another --out")
@@ -211,10 +213,14 @@ def _score(args) -> Path:
             LOG.warning("obs score: box-edge artefact in %s; EVAL_ALLOW_EDGE_ARTEFACT=1, so edge stations are "
                         "CONTAMINATED", pred)
 
-    # score into a sibling temporary folder; --out changes only once everything is written (a failure leaves --out as
-    # it was and the partial folder beside it, never deleted: house rule)
+    # score into a sibling temporary folder; --out changes only once everything is written. The --out directory itself
+    # is kept (a shell inside it, its mode and group stay): its old entries move to <out>.replaced-<UTC time>/ and the
+    # new ones move in. A failure leaves --out as it was and the partial folder beside it, never deleted (house rule)
+    import tempfile
+
     stamp = f"{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%S}"
-    work = out_dir.with_name(f".{out_dir.name}.obs-score-{stamp}")
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.obs-score-{stamp}-", dir=out_dir.parent))
     try:
         with configured(cfg):
             obs_run(pred, {}, cfg, output_dir=work, overwrite=False, run_label=label)
@@ -229,12 +235,27 @@ def _score(args) -> Path:
     except Exception as exc:  # noqa: BLE001 - report, keep --out untouched
         raise SystemExit(f"obs score: scoring failed ({type(exc).__name__}: {exc}); --out {out_dir} is unchanged, "
                          f"partial output in {work}") from exc
-    if out_dir.exists() and any(out_dir.iterdir()):
-        aside = out_dir.with_name(f"{out_dir.name}.replaced-{stamp}")
-        out_dir.rename(aside)
-        print(f"obs score: the previous contents of {out_dir} moved to {aside}")
-    out_dir.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(work, out_dir)     # replaces an empty --out directory too
+    try:
+        out_dir.mkdir(exist_ok=True)
+        old = sorted(out_dir.iterdir())
+        if old and not args.overwrite:   # filled by someone else while this run scored
+            raise SystemExit(f"obs score: --out {out_dir} was filled during the run; the new tables are in {work}")
+        if old:
+            aside = out_dir.with_name(f"{out_dir.name}.replaced-{stamp}")
+            n = 1
+            while aside.exists():
+                n += 1
+                aside = out_dir.with_name(f"{out_dir.name}.replaced-{stamp}-{n}")
+            aside.mkdir()
+            for entry in old:
+                entry.rename(aside / entry.name)
+            print(f"obs score: the previous contents of {out_dir} moved to {aside}")
+        for entry in sorted(work.iterdir()):
+            entry.rename(out_dir / entry.name)
+        work.rmdir()     # the empty temporary folder this run made
+    except OSError as exc:
+        raise SystemExit(f"obs score: the tables are complete in {work} but could not be moved into {out_dir} "
+                         f"({exc})") from exc
     print(f"obs score: wrote {out_dir} (preset {args.preset})")
     return out_dir
 

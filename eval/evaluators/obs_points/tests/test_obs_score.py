@@ -79,7 +79,7 @@ def test_obs_score_dry_run_and_bad_input(tmp_path):
 def test_set_refuses_unknown_keys_wraps_scalars_and_presets_stay_untouched():
     """Fable review of PR 81: --set vars=tp became ['t', 'p'], dates=20250701 a TypeError, radius=0 was ignored."""
     c = build_config("lane", parse_sets(["vars=tp", "dates=20250701", "steps=24"]))
-    assert c["vars"] == ["tp"] and c["dates"] == [20250701] and c["steps"] == [24]
+    assert c["vars"] == ["tp"] and c["dates"] == ["20250701"] and c["steps"] == ["24"]
     assert resolve_config(c)["dates"] == ["20250701"]
     with pytest.raises(ValueError, match="not an obs_points key"):
         build_config("lane", parse_sets(["radius=0"]))
@@ -224,12 +224,19 @@ def test_out_dot_and_a_cache_symlinked_inside_out(tmp_path, monkeypatch):
     monkeypatch.chdir(out)
     _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", ".", *_SMALL)
     assert (out / "summary.csv").exists()
+    inode, mode = out.stat().st_ino, out.stat().st_mode
+    _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", ".", "--overwrite", *_SMALL)
+    # fourth Fable review: the --out directory itself stays (a shell inside it sees the new tables), with its mode
+    assert out.stat().st_ino == inode and out.stat().st_mode == mode and Path("summary.csv").exists()
+    aside = [p for p in tmp_path.iterdir() if p.name.startswith("o.replaced-")]
+    assert len(aside) == 1 and (aside[0] / "summary.csv").exists()
     monkeypatch.chdir(tmp_path)
     (out / "cachelink").symlink_to(cache, target_is_directory=True)
     _main("--predictions-dir", str(pred), "--cache", str(out / "cachelink"), "--out", str(out), "--overwrite",
           *_SMALL)
     meta = json.loads((out / "run_meta.json").read_text())
     assert meta["obs_score"]["cache"] == str(cache.resolve()) and (out / "summary.csv").exists()
+    assert len([p for p in tmp_path.iterdir() if p.name.startswith("o.replaced-")]) == 2   # same second: -2 suffix
 
 
 def test_edge_scan_crash_and_env_override_are_recorded(tmp_path, monkeypatch):
@@ -257,7 +264,33 @@ def test_edge_scan_crash_and_env_override_are_recorded(tmp_path, monkeypatch):
     assert edge["allowed_by_env"] is True and edge["scan"]["artefact"] is True
 
 
-def test_empty_set_turns_a_mapping_or_switch_off_and_a_list_back_to_default():
-    c = build_config("quaver", parse_sets(["height_classes=", "seeps=", "radii="]))
+def test_empty_set_turns_a_mapping_or_switch_off_and_anything_else_back_to_default():
+    c = build_config("quaver", parse_sets(["height_classes=", "seeps=", "radii=", "density_population=",
+                                           "tp_obs_var="]))
     r = resolve_config(c)
     assert r["height_classes"] == {} and r["seeps"] is False and "radii" not in c
+    assert r["density_population"] == "all" and r["tp_obs_var"] == "tp"     # not the text "None"
+
+
+def test_set_steps_text_run_label_and_refused_cache():
+    """Fourth Fable review: --set steps=024 was YAML octal (step 20); --set run_label titled only the figures;
+    --set cache was silently overridden by --cache."""
+    assert build_config("lane", parse_sets(["steps=024"]))["steps"] == ["024"]
+    assert resolve_config(build_config("lane", parse_sets(["steps=024,048", "dates=20250701"]))) ["steps"] == [24, 48]
+    assert build_config("lane", parse_sets(["steps=[24]"]))["steps"] == [24]
+    with pytest.raises(ValueError, match="not an obs_points key"):
+        build_config("lane", parse_sets(["cache=/x"]))
+
+
+def test_run_label_set_and_out_that_is_a_file(tmp_path):
+    cache = _cache(tmp_path)
+    pred = _pred(tmp_path, "GOOD", 1.0, 0)
+    _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(tmp_path / "o"),
+          "--set", "run_label=FOO", *_SMALL)
+    assert json.loads((tmp_path / "o" / "run_meta.json").read_text())["run_label"] == "FOO"
+    (tmp_path / "afile").write_text("x")
+    with pytest.raises(SystemExit, match="is a file"):
+        _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(tmp_path / "afile"), *_SMALL)
+    with pytest.raises(SystemExit, match="obs score:"):
+        _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(tmp_path / "x"),
+              "--set", "min_stations=.inf", "--dry-run")

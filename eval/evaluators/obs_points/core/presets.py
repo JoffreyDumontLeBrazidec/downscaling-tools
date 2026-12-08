@@ -60,9 +60,14 @@ def parse_region(text: str) -> tuple[str, list[float] | None]:
 
 
 # keys the obs_points block reads besides those resolve_config returns
-_EXTRA_KEYS = {"cache", "plot_regions", "run_label"}
+# (the cache comes only from --cache: a --set cache would be overridden by it, so it is refused as unknown)
+_EXTRA_KEYS = {"plot_regions", "run_label"}
 # keys whose value is a list: a scalar given with --set is wrapped (--set dates=20250701, --set vars=tp)
 _LIST_KEYS = {"vars", "dates", "steps", "radii", "thresholds", "wind_thresholds", "plot_regions"}
+# keys where an empty --set value means off (height_classes={} , switches False); on every other key it means default
+_OFF_KEYS = {"height_classes": {}, "seeps": False, "competitor_ensembles": False, "native_input": False}
+# keys read as plain text, not YAML scalars (--set steps=024 is step 24, not octal 20), unless written as [..]
+_TEXT_KEYS = {"dates", "steps"}
 
 
 def known_keys() -> set[str]:
@@ -74,7 +79,7 @@ def known_keys() -> set[str]:
 def build_config(preset: str = "lane", sets: Iterable[tuple[str, Any]] = (), add_regions: Iterable[str] = (),
                  dates: Iterable[str] | None = None, steps: Iterable[int] | None = None) -> dict:
     """The obs_points block for ``runner.run``: the preset, then ``--set`` keys (whole values: a mapping or list
-    replaces the preset's; unknown keys are refused, a scalar or a comma string for a list key becomes a list, an empty value on a list key restores the default, on another key it is null), then the ``--add-region`` boxes added to the regions in force (the evaluator's
+    replaces the preset's; unknown keys are refused, a scalar or a comma string for a list key becomes a list, an empty value restores the default, except on height_classes, seeps, competitor_ensembles and native_input, which it turns off), then the ``--add-region`` boxes added to the regions in force (the evaluator's
     default regions when neither the preset nor --set gives any), then dates and steps."""
     if preset not in PRESETS:
         raise ValueError(f"unknown preset {preset!r}; choose from {sorted(PRESETS)}")
@@ -84,8 +89,11 @@ def build_config(preset: str = "lane", sets: Iterable[tuple[str, Any]] = (), add
         key = str(key)
         if key not in known:
             raise ValueError(f"--set {key}: not an obs_points key; known keys: {sorted(known)}")
-        if value is None and key in _LIST_KEYS:   # --set vars= : back to the evaluator's default list
-            cfg.pop(key, None)
+        if value is None:
+            if key in _OFF_KEYS:                  # --set height_classes= / seeps= : off
+                cfg[key] = copy.deepcopy(_OFF_KEYS[key])
+            else:                                 # --set vars= / tp_obs_var= : back to the evaluator's default
+                cfg.pop(key, None)
             continue
         if key in _LIST_KEYS and isinstance(value, str):
             value = [v.strip() for v in value.split(",") if v.strip()]     # --set steps=24,48 or vars=tp
@@ -114,5 +122,11 @@ def parse_sets(raw: Iterable[str] | None) -> list[tuple[str, Any]]:
         key, sep, value = item.partition("=")
         if not (sep and key.strip()):
             raise ValueError(f"--set {item!r}: expected KEY=VALUE, e.g. radii=[0] or weighting=none")
-        out.append((key.strip(), yaml.safe_load(value) if value.strip() else None))
+        key, text = key.strip(), value.strip()
+        if not text:
+            out.append((key, None))
+        elif key in _TEXT_KEYS and not text.startswith("["):
+            out.append((key, text))               # comma-split as text by build_config
+        else:
+            out.append((key, yaml.safe_load(value)))
     return out
