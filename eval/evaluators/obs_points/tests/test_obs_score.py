@@ -339,3 +339,50 @@ def test_work_folder_errors_labels_dates_and_text_keys(tmp_path, capsys):
     with pytest.raises(SystemExit, match="weighting"):
         _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(tmp_path / "x"),
               "--set", "weighting=off", "--dry-run")
+
+
+def test_empty_lists_and_paths_and_inputs_linked_into_out_are_refused(tmp_path):
+    """Sixth Fable review: --dates , scored every date; --out "" meant the current directory; prediction files
+    linked from inside --out were moved aside by --overwrite."""
+    cache = _cache(tmp_path)
+    pred = _pred(tmp_path, "GOOD", 1.0, 0)
+    base = ["--predictions-dir", str(pred), "--cache", str(cache)]
+    for extra in (["--dates", ","], ["--steps", " "], ["--set", "dates=,"], ["--out", ""]):
+        args = [*base, *(["--out", str(tmp_path / "o")] if "--out" not in extra else []), *extra, *_SMALL]
+        with pytest.raises(SystemExit, match="obs score:"):
+            _main(*args)
+    store = tmp_path / "store"
+    store.mkdir()
+    farm = tmp_path / "farm"
+    farm.mkdir()
+    for f in pred.glob("predictions_*.nc"):
+        f.rename(store / f.name)
+        (farm / f.name).symlink_to(store / f.name)
+    with pytest.raises(SystemExit, match="lies inside --out"):
+        _main("--predictions-dir", str(farm), "--cache", str(cache), "--out", str(store), "--overwrite", *_SMALL)
+    assert all(p.resolve().exists() for p in farm.iterdir())
+
+
+def test_a_double_fault_never_overwrites_a_table(tmp_path, monkeypatch):
+    """Sixth Fable review: when a new table could not go back to the work folder, the old one of the same name was
+    renamed over it."""
+    cache = _cache(tmp_path)
+    pred = _pred(tmp_path, "GOOD", 1.0, 0)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "paired.csv").write_text("old")
+    real = Path.rename
+
+    def rename(self, target):
+        target = Path(target)
+        if self.name == "run_meta.json" and target.parent == out:
+            raise PermissionError(13, "forward fails", str(self))
+        if self.name == "paired.csv" and self.parent == out and target.parent.name.startswith(".out.obs-score-"):
+            raise PermissionError(13, "back fails", str(self))
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    with pytest.raises(SystemExit, match="could not be fully undone"):
+        _main("--predictions-dir", str(pred), "--cache", str(cache), "--out", str(out), "--overwrite", *_SMALL)
+    aside = [p for p in tmp_path.iterdir() if p.name.startswith("out.replaced-")]
+    assert (out / "paired.csv").read_text() != "old" and (aside[0] / "paired.csv").read_text() == "old"

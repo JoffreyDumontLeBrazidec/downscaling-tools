@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from eval.cli._common import LOG, Command
@@ -152,56 +153,79 @@ def _score(args) -> Path:
     from eval.evaluators.obs_points.core.stations import resolve_cache
     from eval.evaluators.obs_points.runner import resolve_config
 
+    def fail(msg, exc=None):
+        raise SystemExit(f"obs score: {msg}") from exc
+
+    def listed(text, name):   # --dates / --steps: "a,b"; text that holds no value is refused, not read as "all"
+        vals = [v.strip() for v in text.split(",") if v.strip()]
+        if not vals:
+            fail(f"{name} {text!r} names no value")
+        return vals
+
+    def path_of(text, name):   # an empty path would silently mean the current directory
+        if not str(text).strip():
+            fail(f"{name} is empty")
+        try:
+            return Path(text).expanduser().resolve()
+        except (OSError, RuntimeError) as exc:
+            fail(f"{name} {text}: {exc}", exc)
+
     try:
         cfg = build_config(args.preset, parse_sets(args.sets), args.add_region or (),
-                           dates=[d.strip() for d in args.dates.split(",") if d.strip()] if args.dates else None,
-                           steps=[int(v) for v in args.steps.split(",")] if args.steps else None)
+                           dates=listed(args.dates, "--dates") if args.dates is not None else None,
+                           steps=[int(v) for v in listed(args.steps, "--steps")] if args.steps is not None else None)
         cfg["cache"] = args.cache
         resolved = resolve_config(cfg)     # the --set values resolve_config can check
     except (ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError) as exc:
-        raise SystemExit(f"obs score: {exc}") from exc
-    pred = Path(args.predictions_dir).expanduser().resolve()
+        fail(exc, exc)
+    pred = path_of(args.predictions_dir, "--predictions-dir")
     set_label = cfg.pop("run_label", None)     # one label for tables and figures (plot() would prefer the --set one)
     label = args.run_label or set_label or pred.name
     if args.dry_run:
-        print(json.dumps({"predictions_dir": str(pred), "out": args.out, "run_label": label, "preset": args.preset,
-                          "cache": args.cache, "obs_points": resolved}, indent=2,
-                         default=lambda o: list(o) if isinstance(o, (set, tuple, frozenset)) else str(o)))
+        try:
+            text = json.dumps({"predictions_dir": str(pred), "out": args.out, "run_label": label,
+                               "preset": args.preset, "cache": args.cache, "obs_points": resolved}, indent=2,
+                              default=lambda o: list(o) if isinstance(o, (set, tuple, frozenset)) else str(o))
+        except (TypeError, ValueError) as exc:
+            fail(f"a --set value cannot be shown ({exc}); write keys and dates as quoted text", exc)
+        print(text)
         return Path(args.out)
 
+    from eval.discovery.predictions import find_predictions
     from eval.evaluators.obs_points import plot as obs_plot
     from eval.evaluators.obs_points import run as obs_run
     from eval.shared.edge_strip import configured, resolve_box_edge_deg, scan_edge_artefact
 
-    # inputs first: a bad cache or an empty predictions folder must fail before --overwrite moves anything
+    # inputs first: a bad cache or an empty predictions folder must fail before anything is written
+    if args.cache is not None:
+        path_of(args.cache, "--cache")
+    out_dir = path_of(args.out, "--out")
     try:
         cache_dir = resolve_cache(args.cache).resolve()
-    except (FileNotFoundError, ValueError) as exc:
-        raise SystemExit(f"obs score: {exc}") from exc
-    from eval.discovery.predictions import find_predictions
-
-    picked = [p for p in find_predictions(pred) if (not resolved["dates"] or p.date in resolved["dates"])
-              and (not resolved["steps"] or p.step in resolved["steps"])]
-    if not picked:   # the runner's own selection, so the message comes before any work
-        raise SystemExit(f"obs score: no prediction file in {pred} matches dates={resolved['dates'] or 'all'} "
-                         f"steps={resolved['steps'] or 'all'}")
+        picked = [p for p in find_predictions(pred) if (not resolved["dates"] or p.date in resolved["dates"])
+                  and (not resolved["steps"] or p.step in resolved["steps"])]
+        if not picked:   # the runner's own selection, so the message comes before any work
+            fail(f"no prediction file in {pred} matches dates={resolved['dates'] or 'all'} "
+                 f"steps={resolved['steps'] or 'all'}")
+        # an input lies inside --out when its folder or any of its files (through links) does
+        inputs = [("--predictions-dir", pred), ("--cache", cache_dir)]
+        inputs += [("--predictions-dir", p.path.resolve()) for p in picked]
+        inputs += [("--cache", f.resolve()) for f in cache_dir.iterdir()]
+        for name, path in inputs:
+            if path == out_dir or out_dir in path.parents:
+                fail(f"{name} {path} lies inside --out {out_dir}; choose another --out")
+        if out_dir.exists() and not out_dir.is_dir():
+            fail(f"--out {out_dir} is a file, not a directory")
+        out_full = out_dir.exists() and any(out_dir.iterdir())
+    except (OSError, RuntimeError, ValueError) as exc:
+        fail(exc, exc)
     for what, asked, found in (("date", resolved["dates"], {p.date for p in picked}),
                                ("step", resolved["steps"], {p.step for p in picked})):
         if asked and set(asked) - found:   # checks warn: score what exists, say what was asked and is missing
             LOG.warning("obs score: no prediction file for %s(s) %s in %s", what, sorted(set(asked) - found), pred)
-    out_dir = Path(args.out).expanduser().resolve()
-    if out_dir.exists() and not out_dir.is_dir():
-        raise SystemExit(f"obs score: --out {out_dir} is a file, not a directory")
-    for name, path in (("--predictions-dir", pred), ("--cache", cache_dir)):
-        if path == out_dir or out_dir in path.parents:
-            raise SystemExit(f"obs score: {name} {path} lies inside --out {out_dir}; choose another --out")
-    try:
-        out_full = out_dir.exists() and any(out_dir.iterdir())
-    except OSError as exc:
-        raise SystemExit(f"obs score: cannot read --out {out_dir} ({exc})") from exc
     if out_full and not args.overwrite:
-        raise SystemExit(f"obs score: --out {out_dir} is not empty; add --overwrite (the old contents move aside "
-                         "once the new tables are written)")
+        fail(f"--out {out_dir} is not empty; add --overwrite (the old contents move aside once the new tables "
+             "are written)")
     cfg["cache"] = str(cache_dir)     # the resolved directory, whatever --out does later
 
     # the gate of `evaluate` (docs ablation note s21): with the box-edge strip off (box_edge_deg <= 0, e.g. the
@@ -246,6 +270,9 @@ def _score(args) -> Path:
                 meta_path.write_text(json.dumps(meta, indent=2, default=str))
             if not args.no_plot:
                 obs_plot(work, {}, cfg, output_dir=work)
+    except KeyboardInterrupt:
+        print(f"obs score: interrupted; --out {out_dir} is unchanged, partial output in {work}", file=sys.stderr)
+        raise
     except Exception as exc:  # noqa: BLE001 - report, keep --out untouched
         raise SystemExit(f"obs score: scoring failed ({type(exc).__name__}: {exc}); --out {out_dir} is unchanged, "
                          f"partial output in {work}") from exc
@@ -271,6 +298,9 @@ def _score(args) -> Path:
     except OSError as exc:
         undone = []
         for src, dst in reversed(moves):     # best effort: --out back as it was, the new tables back in work
+            if src.exists() or src.is_symlink():     # never rename over an entry still in place
+                undone.append(f"{dst} (its old place {src} is taken)")
+                continue
             try:
                 dst.rename(src)
             except OSError as back:
@@ -280,10 +310,11 @@ def _score(args) -> Path:
                 aside.rmdir()                 # the empty folder this run made
             except OSError:
                 pass
-        state = (f"--out {out_dir} is as it was" if not undone else
-                 f"could not put back: {'; '.join(undone)}; old entries are in {aside}")
-        raise SystemExit(f"obs score: the tables are complete in {work} but could not be moved into {out_dir} "
-                         f"({exc}); {state}") from exc
+        if not undone:
+            fail(f"the tables are complete in {work} but could not be moved into {out_dir} ({exc}); --out is as "
+                 "it was", exc)
+        fail(f"moving the tables from {work} into {out_dir} failed ({exc}) and could not be fully undone: "
+             f"{'; '.join(undone)}. Entries are split between {out_dir}, {work} and {aside}", exc)
     if aside is not None:
         print(f"obs score: the previous contents of {out_dir} moved to {aside}")
     try:

@@ -99,6 +99,8 @@ def build_config(preset: str = "lane", sets: Iterable[tuple[str, Any]] = (), add
             continue
         if key in _LIST_KEYS and isinstance(value, str):
             value = [v.strip() for v in value.split(",") if v.strip()]     # --set steps=24,48 or vars=tp
+            if not value:     # --set dates=, : refused (an empty list would mean every date)
+                raise ValueError(f"--set {key}: the text names no value; use {key}= alone for the default")
         elif key in _LIST_KEYS and not isinstance(value, (list, tuple)):
             value = [value]
         cfg[key] = value
