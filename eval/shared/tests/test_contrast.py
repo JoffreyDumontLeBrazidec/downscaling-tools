@@ -109,3 +109,74 @@ def test_cli_long_table_writes_csv_and_md(tmp_path):
     bad = subprocess.run([sys.executable, "-m", "eval.cli", "contrast", str(src), "--ref", "ENS9", "--long", "row:fcrps"],
                          capture_output=True, text=True, cwd=CODE_ROOT)
     assert bad.returncode != 0 and "--keys" in bad.stderr
+
+
+def test_case_keys_pair_before_averaging():
+    """Fable review of PR 81: with case_keys the row and the reference were averaged apart (NaN skipped), so a
+    case missing the reference at one lead got an unpaired mean. Same values, one missing reference: 0, not +1.5."""
+    rows = []
+    for i, d in enumerate(["20230801", "20230802", "20230803"]):
+        rows.append({"date": d, "sid": "s", "lead": 24, "M": 1.0, "R": 1.0})
+        rows.append({"date": d, "sid": "s", "lead": 48, "M": 10.0, "R": np.nan if i == 0 else 10.0})
+    tab = contrast(pd.DataFrame(rows), ["M"], "R", case_keys=["sid", "date"])
+    assert tab.value.iloc[0] == pytest.approx(0.0) and tab.n_cases.iloc[0] == 3
+
+
+def test_blocks_are_cut_once_for_the_whole_table():
+    """Fable review of PR 81: fixed5 blocks were computed per group after dropna, so a lead missing the first dates
+    shifted its blocks. Lead 48 lacks 1-2 July: its units must still be the same 5-day blocks (3 dates + 5 dates)."""
+    rows = [{"date": f"202507{d:02d}", "lead": 24, "A": 1.0, "R": 0.0} for d in range(1, 11)]
+    rows += [{"date": f"202507{d:02d}", "lead": 48, "A": 1.0, "R": 0.0} for d in range(3, 11)]
+    tab = contrast(pd.DataFrame(rows), ["A"], "R", by=["lead"], block_rule="fixed5").set_index("lead")
+    assert tab.loc[24, "n_units"] == 2 and tab.loc[48, "n_units"] == 2
+
+
+def test_cli_wide_table_needs_cols_and_where_errors_are_clean(tmp_path):
+    src = tmp_path / "wide.csv"
+    _cases().to_csv(src, index=False)
+    r = subprocess.run([sys.executable, "-m", "eval.cli", "contrast", str(src), "--ref", "ENS9"],
+                       capture_output=True, text=True, cwd=CODE_ROOT)
+    assert r.returncode != 0 and "--cols is required" in r.stderr
+    r = subprocess.run([sys.executable, "-m", "eval.cli", "contrast", str(src), "--ref", "ENS9", "--cols", "A",
+                        "--where", "date >= 20230905"], capture_output=True, text=True, cwd=CODE_ROOT)
+    assert r.returncode != 0 and "is text" in r.stderr and "Traceback" not in r.stderr
+    r = subprocess.run([sys.executable, "-m", "eval.cli", "contrast", str(src), "--ref", "ENS9", "--cols", "A",
+                        "--where", "date >= '20230905'"], capture_output=True, text=True, cwd=CODE_ROOT)
+    assert r.returncode == 0, r.stderr
+
+
+def test_chain_blocks_come_from_each_groups_own_dates():
+    """Second Fable review: whole-table chain labels merged lead 24's dates 10 days apart through lead 48's dates."""
+    rows = [{"date": d, "lead": 24, "A": float(i), "R": 0.0} for i, d in enumerate(["20250701", "20250711", "20250721"])]
+    rows += [{"date": d, "lead": 48, "A": 1.0, "R": 0.0} for d in ("20250706", "20250716")]
+    tab = contrast(pd.DataFrame(rows), ["A"], "R", by=["lead"], block_rule="chain").set_index("lead")
+    assert tab.loc[24, "n_units"] == 3 and np.isfinite(tab.loc[24, "se"]) and tab.loc[48, "n_units"] == 2
+
+
+def test_cli_where_that_keeps_nothing_is_an_error(tmp_path):
+    src = tmp_path / "wide.csv"
+    _cases().to_csv(src, index=False)
+    r = subprocess.run([sys.executable, "-m", "eval.cli", "contrast", str(src), "--ref", "ENS9", "--cols", "A",
+                        "--where", "date == 20230901"], capture_output=True, text=True, cwd=CODE_ROOT)
+    assert r.returncode != 0 and "keeps no line" in r.stderr
+    r = subprocess.run([sys.executable, "-m", "eval.cli", "contrast", str(src), "--ref", "ENS9", "--cols", "A",
+                        "--where", "nosuchcol > 1"], capture_output=True, text=True, cwd=CODE_ROOT)
+    assert r.returncode != 0 and "is text" not in r.stderr and "Traceback" not in r.stderr
+
+
+def test_chain_blocks_come_from_the_dates_a_pair_really_has():
+    """Third Fable review: chain labels were cut before the NaN drop, so a date missing for one column still bridged
+    two of its chains (1 and 9 July, 8 days apart, joined through 5 July)."""
+    dates = ["20250701", "20250705", "20250709", "20250720", "20250730"]
+    rows = [{"date": d, "A": np.nan if d == "20250705" else float(i), "B": float(i), "R": 0.0}
+            for i, d in enumerate(dates)]
+    tab = contrast(pd.DataFrame(rows), ["A", "B"], "R", block_rule="chain").set_index("row")
+    assert tab.loc["A", "n_units"] == 4 and tab.loc["B", "n_units"] == 3
+
+
+def test_cli_where_hint_only_names_the_unit_column_when_it_is_filtered(tmp_path):
+    src = tmp_path / "wide.csv"
+    _cases().to_csv(src, index=False)
+    r = subprocess.run([sys.executable, "-m", "eval.cli", "contrast", str(src), "--ref", "ENS9", "--cols", "A",
+                        "--where", "A > 1e9"], capture_output=True, text=True, cwd=CODE_ROOT)
+    assert r.returncode != 0 and "keeps no line" in r.stderr and "is text" not in r.stderr

@@ -39,9 +39,9 @@ def contrast(df, cols: Iterable[str], ref: str, *, unit_col: str = "date", block
              higher_better: bool = False):
     """One line per (group of ``by``, column of ``cols``) against ``ref``.
 
-    ``case_keys``: first average the rows of the same case (e.g. sid, date: the members or leads of one storm
-    date) so that a case is one line. Cases where the column or the reference is missing are left out of that
-    line only; ``n_cases`` says how many entered."""
+    ``case_keys``: average the lines of the same case (e.g. sid, date: the members or leads of one storm date)
+    so that a case is one line, after dropping the lines where the column or the reference is missing (pairs
+    first, then the mean). Block labels: fixed5 and date from every date of the table, chain from the dates of each pair. ``n_cases`` says how many entered."""
     import pandas as pd
 
     if stat not in ("diff", "pct"):
@@ -53,23 +53,28 @@ def contrast(df, cols: Iterable[str], ref: str, *, unit_col: str = "date", block
         raise ValueError(f"columns not in the table: {missing}; it has {list(df.columns)}")
     d = df.copy()
     d[unit_col] = d[unit_col].astype(str)
-    if case_keys:
-        keys = list(dict.fromkeys([*by, *case_keys, unit_col]))
-        d = d.groupby(keys, dropna=False)[[ref, *cols]].mean().reset_index()
+    # block labels: fixed5 and date from the whole table (calendar blocks, the same for every group and column);
+    # chain from the dates each (group, column) pair really has, after the NaN drop
+    lab_all = None if block_rule == "chain" else blocks(d[unit_col].unique(), block_rule)
     sign = -1.0 if higher_better else 1.0
     out = []
     groups = d.groupby(list(by), dropna=False, sort=True) if by else [((), d)]
     for gkey, g in groups:
         gkey = gkey if isinstance(gkey, tuple) else (gkey,)
         for col in cols:
-            c = g[[unit_col, col, ref]].dropna()
+            # pair first, then average: a case keeps only the lines where both the row and the reference exist
+            c = g[list(dict.fromkeys([unit_col, *case_keys, col, ref]))].dropna(subset=[col, ref])
+            if case_keys and len(c):
+                keys = list(dict.fromkeys([*case_keys, unit_col]))
+                c = c.groupby(keys, dropna=False)[[col, ref]].mean().reset_index()
             line = dict(zip(by, gkey))
             line.update({"row": col, "ref": ref, "stat": stat, "n_cases": int(len(c))})
             if not len(c):
                 out.append({**line, "value": np.nan, "se": np.nan, "lo95": np.nan, "hi95": np.nan, "n_units": 0,
                             "units_won": 0, "mde": np.nan})
                 continue
-            lab = blocks(c[unit_col], block_rule)
+            # chain: the chains of the dates this pair really has (a date missing here must not bridge two)
+            lab = lab_all if lab_all is not None else blocks(c[unit_col].unique(), block_rule)
             u = c[unit_col].map(lab).to_numpy()
             ulist = sorted(set(u))
             idx = np.array([ulist.index(x) for x in u])

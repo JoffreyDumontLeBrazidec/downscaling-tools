@@ -651,3 +651,40 @@ def test_load_host_reads_a_yaml_path_and_validates_it(tmp_path):
         load_host(str(tmp_path / "bad.yaml"))
     with pytest.raises(FileNotFoundError):
         load_host(str(tmp_path / "missing.yaml"))
+
+
+def test_host_file_keeps_the_single_host_and_named_host_gates(tmp_path):
+    """Fable review of PR 81: a host file returned before the 'run: []' check, and a path into eval/config/hosts/
+    bypassed the gate of that named host."""
+    import yaml
+
+    from eval.config.loader import ConfigValidationError, load_lane, validate_lane_host_compatible
+
+    lane = load_lane("o320_o1280")
+    host = yaml.safe_load((Path(CODE_ROOT) / "eval" / "config" / "hosts" / "atos_ag.yaml").read_text())
+    own = tmp_path / "mn5.yaml"
+    own.write_text(yaml.safe_dump(host))
+    with pytest.raises(ConfigValidationError, match="single-host"):
+        validate_lane_host_compatible("o320_o1280", lane, str(own), stage="run")
+    named = str(Path(CODE_ROOT) / "eval" / "config" / "hosts" / "atos_ag.yaml")
+    with pytest.raises(ConfigValidationError, match="must be run on host"):
+        validate_lane_host_compatible("o320_o1280", lane, named, stage="evaluate")
+    validate_lane_host_compatible("o320_o1280", lane, str(own), stage="evaluate")   # warns, runs
+
+
+def test_rendered_job_passes_a_host_file_on_to_its_eval_cli(tmp_path):
+    """Fable review of PR 81: the sbatch took its header from the host file while the inner eval.cli resolved the
+    lane's default host."""
+    import yaml
+
+    from eval.jobs.renderer import render_sbatch
+
+    host = yaml.safe_load((Path(CODE_ROOT) / "eval" / "config" / "hosts" / "atos_ac.yaml").read_text())
+    own = tmp_path / "kit_host.yaml"
+    own.write_text(yaml.safe_dump(host))
+    script = render_sbatch(lane="o320_o1280_sigma10k", host=str(own), checkpoint="/tmp/test.ckpt", mode="evaluate",
+                           overrides={"--predictions-dir": "/tmp/predictions", "--only": "tc"})
+    assert f"--host {own.resolve()}" in script
+    named = render_sbatch(lane="o320_o1280_sigma10k", host="atos_ac", checkpoint="/tmp/test.ckpt", mode="evaluate",
+                          overrides={"--predictions-dir": "/tmp/predictions", "--only": "tc"})
+    assert "--host" not in named

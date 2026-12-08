@@ -22,9 +22,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
-from eval.cli._common import Command
+from eval.cli._common import LOG, Command
 
 SUMMARY = "Fetch observation caches (Atos) and compare two runs against observations."
 
@@ -75,12 +76,16 @@ def register(subparsers) -> argparse.ArgumentParser:
                     help="lane = the evaluator's defaults; quaver = the conformity-test settings (see above).")
     sc.add_argument("--set", action="append", default=None, metavar="KEY=VALUE", dest="sets",
                     help="One obs_points key, VALUE read as YAML, e.g. --set input_height_column=h_o320_eefh "
-                         "--set 'radii=[0]'. Repeatable; applied after the preset.")
+                         "--set 'radii=[0]' --set steps=24,48. Repeatable; applied after the preset. Unknown keys "
+                         "are refused (the cache comes from --cache). An empty VALUE restores the default, except on "
+                         "height_classes, seeps, competitor_ensembles and native_input, which it turns off.")
     sc.add_argument("--add-region", action="append", default=None, metavar="NAME=LAT0,LAT1,LON0,LON1",
                     help="An extra region (bounds included, lon -180..180), added to the regions in force. Repeatable.")
     sc.add_argument("--dates", default=None, help="Comma-separated YYYYMMDD dates to read (default: every file).")
     sc.add_argument("--steps", default=None, help="Comma-separated lead hours to read (default: every file).")
-    sc.add_argument("--overwrite", action="store_true", help="Write into a non-empty --out.")
+    sc.add_argument("--overwrite", action="store_true",
+                    help="Reuse a non-empty --out: once the new tables are written, its old contents move to "
+                         "<out>.replaced-<UTC time>. A failed run leaves --out unchanged.")
     sc.add_argument("--no-plot", action="store_true", help="Tables only, no figures.")
     sc.add_argument("--dry-run", action="store_true", help="Print the resolved obs_points block as JSON and stop.")
 
@@ -139,38 +144,186 @@ def _compare(args) -> None:
 
 
 def _score(args) -> Path:
+    import datetime as dt
+    import os
+
+    import yaml
+
     from eval.evaluators.obs_points.core.presets import build_config, parse_sets
+    from eval.evaluators.obs_points.core.stations import resolve_cache
+    from eval.evaluators.obs_points.runner import resolve_config
+
+    def fail(msg, exc=None):
+        raise SystemExit(f"obs score: {msg}") from exc
+
+    def listed(text, name):   # --dates / --steps: "a,b"; text that holds no value is refused, not read as "all"
+        vals = [v.strip() for v in text.split(",") if v.strip()]
+        if not vals:
+            fail(f"{name} {text!r} names no value")
+        return vals
+
+    def path_of(text, name):   # an empty path would silently mean the current directory
+        if not str(text).strip():
+            fail(f"{name} is empty")
+        try:
+            return Path(text).expanduser().resolve()
+        except (OSError, RuntimeError) as exc:
+            fail(f"{name} {text}: {exc}", exc)
 
     try:
         cfg = build_config(args.preset, parse_sets(args.sets), args.add_region or (),
-                           dates=args.dates.split(",") if args.dates else None,
-                           steps=[int(v) for v in args.steps.split(",")] if args.steps else None)
-    except ValueError as exc:
-        raise SystemExit(f"obs score: {exc}") from exc
-    cfg["cache"] = args.cache
-    pred = Path(args.predictions_dir).expanduser()
-    label = args.run_label or pred.resolve().name
+                           dates=listed(args.dates, "--dates") if args.dates is not None else None,
+                           steps=[int(v) for v in listed(args.steps, "--steps")] if args.steps is not None else None)
+        cfg["cache"] = args.cache
+        resolved = resolve_config(cfg)     # the --set values resolve_config can check
+    except (ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError) as exc:
+        fail(exc, exc)
+    pred = path_of(args.predictions_dir, "--predictions-dir")
+    set_label = cfg.pop("run_label", None)     # one label for tables and figures (plot() would prefer the --set one)
+    label = args.run_label or set_label or pred.name
     if args.dry_run:
-        from eval.evaluators.obs_points.runner import resolve_config
-
-        resolved = resolve_config(cfg)
-        print(json.dumps({"predictions_dir": str(pred), "out": args.out, "run_label": label, "preset": args.preset,
-                          "cache": args.cache, "obs_points": resolved}, indent=2, default=list))
+        try:
+            text = json.dumps({"predictions_dir": str(pred), "out": args.out, "run_label": label,
+                               "preset": args.preset, "cache": args.cache, "obs_points": resolved}, indent=2,
+                              default=lambda o: list(o) if isinstance(o, (set, tuple, frozenset)) else str(o))
+        except (TypeError, ValueError) as exc:
+            fail(f"a --set value cannot be shown ({exc}); write keys and dates as quoted text", exc)
+        print(text)
         return Path(args.out)
+
+    from eval.discovery.predictions import find_predictions
     from eval.evaluators.obs_points import plot as obs_plot
     from eval.evaluators.obs_points import run as obs_run
+    from eval.shared.edge_strip import configured, resolve_box_edge_deg, scan_edge_artefact
 
-    out = obs_run(pred, {}, cfg, output_dir=Path(args.out), overwrite=args.overwrite, run_label=label)
-    meta_path = Path(out) / "run_meta.json"
-    if meta_path.exists():   # how this table was made, next to the evaluator's own provenance
-        meta = json.loads(meta_path.read_text())
-        meta["obs_score"] = {"preset": args.preset, "sets": list(args.sets or []),
-                             "add_region": list(args.add_region or []), "cache": args.cache}
-        meta_path.write_text(json.dumps(meta, indent=2, default=str))
-    if not args.no_plot:
-        obs_plot(out, {}, cfg, output_dir=out)
-    print(f"obs score: wrote {out} (preset {args.preset})")
-    return Path(out)
+    # inputs first: a bad cache or an empty predictions folder must fail before anything is written
+    if args.cache is not None:
+        path_of(args.cache, "--cache")
+    out_dir = path_of(args.out, "--out")
+    try:
+        cache_dir = resolve_cache(args.cache).resolve()
+        picked = [p for p in find_predictions(pred) if (not resolved["dates"] or p.date in resolved["dates"])
+                  and (not resolved["steps"] or p.step in resolved["steps"])]
+        if not picked:   # the runner's own selection, so the message comes before any work
+            fail(f"no prediction file in {pred} matches dates={resolved['dates'] or 'all'} "
+                 f"steps={resolved['steps'] or 'all'}")
+        # an input lies inside --out when its folder or any of its files (through links) does
+        inputs = [("--predictions-dir", pred), ("--cache", cache_dir)]
+        inputs += [("--predictions-dir", p.path.resolve()) for p in picked]
+        # the cache's files and its own analysis/ folder (obs fetch reuses the GRIBs there); not an --out inside it
+        inputs += [("--cache", f.resolve()) for f in cache_dir.iterdir() if f.is_file() or f.name == "analysis"]
+        for name, path in inputs:
+            if path == out_dir or out_dir in path.parents:
+                fail(f"{name} {path} lies inside --out {out_dir}; choose another --out")
+        if out_dir.exists() and not out_dir.is_dir():
+            fail(f"--out {out_dir} is a file, not a directory")
+        out_full = out_dir.exists() and any(out_dir.iterdir())
+    except (OSError, RuntimeError, ValueError) as exc:
+        fail(exc, exc)
+    for what, asked, found in (("date", resolved["dates"], {p.date for p in picked}),
+                               ("step", resolved["steps"], {p.step for p in picked})):
+        if asked and set(asked) - found:   # checks warn: score what exists, say what was asked and is missing
+            LOG.warning("obs score: no prediction file for %s(s) %s in %s", what, sorted(set(asked) - found), pred)
+    if out_full and not args.overwrite:
+        fail(f"--out {out_dir} is not empty; add --overwrite (the old contents move aside once the new tables "
+             "are written)")
+    cfg["cache"] = str(cache_dir)     # the resolved directory, whatever --out does later
+
+    # the gate of `evaluate` (docs ablation note s21): with the box-edge strip off (box_edge_deg <= 0, e.g. the
+    # quaver preset) a regional run whose predictions carry the slot-head edge artefact is refused
+    allow = os.environ.get("EVAL_ALLOW_EDGE_ARTEFACT", "") == "1"
+    strip = resolve_box_edge_deg(cfg)
+    edge = {"box_edge_deg": strip, "allowed_by_env": allow, "scan": None}
+    if strip <= 0.0:
+        try:
+            edge["scan"] = scan_edge_artefact(pred)
+        except Exception as exc:  # noqa: BLE001 - as evaluate: a scan failure must not block the run
+            LOG.warning("edge-artefact scan failed (non-fatal): %s", exc)
+            edge["scan"] = {"checked": 0, "artefact": False, "detail": f"scan failed: {exc}"}
+        if edge["scan"].get("artefact") and not allow:
+            raise SystemExit(f"obs score: box-edge artefact in {pred} ({edge['scan'].get('detail')}) and "
+                             f"box_edge_deg = {strip:g}: edge stations would be contaminated. Use --set "
+                             "box_edge_deg=1, or EVAL_ALLOW_EDGE_ARTEFACT=1 to score anyway.")
+        if edge["scan"].get("artefact"):
+            LOG.warning("obs score: box-edge artefact in %s; EVAL_ALLOW_EDGE_ARTEFACT=1, so edge stations are "
+                        "CONTAMINATED", pred)
+
+    # score into a sibling temporary folder; --out changes only once everything is written. The --out directory itself
+    # is kept (a shell inside it, its mode and group stay): its old entries move to <out>.replaced-<UTC time>/ and the
+    # new ones move in. A failure leaves --out as it was and the partial folder beside it, never deleted (house rule)
+    import tempfile
+
+    stamp = f"{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%S}"
+    try:
+        out_dir.parent.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix=f".{out_dir.name}.obs-score-{stamp}-", dir=out_dir.parent))
+    except OSError as exc:
+        raise SystemExit(f"obs score: cannot create the work folder beside --out in {out_dir.parent} ({exc}); "
+                         "the run scores there and moves the tables into --out on success") from exc
+    try:
+        with configured(cfg):
+            obs_run(pred, {}, cfg, output_dir=work, overwrite=False, run_label=label)
+            meta_path = work / "run_meta.json"
+            if meta_path.exists():   # how this table was made, next to the evaluator's own provenance
+                meta = json.loads(meta_path.read_text())
+                meta["obs_score"] = {"preset": args.preset, "sets": list(args.sets or []),
+                                     "add_region": list(args.add_region or []), "cache": str(cache_dir), "edge": edge}
+                meta_path.write_text(json.dumps(meta, indent=2, default=str))
+            if not args.no_plot:
+                obs_plot(work, {}, cfg, output_dir=work)
+    except KeyboardInterrupt:
+        print(f"obs score: interrupted; --out {out_dir} is unchanged, partial output in {work}", file=sys.stderr)
+        raise
+    except Exception as exc:  # noqa: BLE001 - report, keep --out untouched
+        raise SystemExit(f"obs score: scoring failed ({type(exc).__name__}: {exc}); --out {out_dir} is unchanged, "
+                         f"partial output in {work}") from exc
+    moves, aside = [], None     # every rename done, so a failure midway can put everything back
+    try:
+        out_dir.mkdir(exist_ok=True)
+        old = sorted(out_dir.iterdir())
+        if old and not args.overwrite:   # filled by someone else while this run scored
+            raise SystemExit(f"obs score: --out {out_dir} was filled during the run; the new tables are in {work}")
+        if old:
+            aside = out_dir.with_name(f"{out_dir.name}.replaced-{stamp}")
+            n = 1
+            while aside.exists():
+                n += 1
+                aside = out_dir.with_name(f"{out_dir.name}.replaced-{stamp}-{n}")
+            aside.mkdir()
+            for entry in old:
+                entry.rename(aside / entry.name)
+                moves.append((entry, aside / entry.name))
+        for entry in sorted(work.iterdir()):
+            entry.rename(out_dir / entry.name)
+            moves.append((entry, out_dir / entry.name))
+    except OSError as exc:
+        undone = []
+        for src, dst in reversed(moves):     # best effort: --out back as it was, the new tables back in work
+            if src.exists() or src.is_symlink():     # never rename over an entry still in place
+                undone.append(f"{dst} (its old place {src} is taken)")
+                continue
+            try:
+                dst.rename(src)
+            except OSError as back:
+                undone.append(f"{dst} ({back})")
+        if aside is not None and not undone:
+            try:
+                aside.rmdir()                 # the empty folder this run made
+            except OSError:
+                pass
+        if not undone:
+            fail(f"the tables are complete in {work} but could not be moved into {out_dir} ({exc}); --out is as "
+                 "it was", exc)
+        fail(f"moving the tables from {work} into {out_dir} failed ({exc}) and could not be fully undone: "
+             f"{'; '.join(undone)}. Entries are split between {out_dir}, {work} and {aside}", exc)
+    if aside is not None:
+        print(f"obs score: the previous contents of {out_dir} moved to {aside}")
+    try:
+        work.rmdir()     # the empty temporary folder this run made
+    except OSError:
+        pass
+    print(f"obs score: wrote {out_dir} (preset {args.preset})")
+    return out_dir
 
 
 def run(args: argparse.Namespace) -> None:
