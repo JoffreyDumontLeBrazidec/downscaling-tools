@@ -38,6 +38,8 @@ ALLOWED_GT_BLOBS = {
     "7efd61a7ba2fa28c9c2fb7b8bb8585deebbfa8bb": "upstream main after bbca1748 (2025-2026 licence header)",
     "ef054ed33e132235cbf2505b3563d6d0be7ba287": "upstream ec11bf28 torch.compile custom-op wrapper + bbca1748",
     "fc35ccd53c54b2a74df4544dfb8b29ce175a85f7": "8a0906788 cosine-attention line (KEYNORM) + bbca1748",
+    "3ea4063823350cf2642ef9c3cdfa878a7c9726da": "upstream fe77248e #1409 (Triton import check -> warning) on ef054ed3",
+    "d4b324868355d0de6f0610e3c28ca0c5c364fdf1": "upstream 8beb8234 #1634 (int64 program ids) on 3ea40638; main 8 Dec 2026",
 }
 
 # known OLD blobs (for clearer messages only; the allowlist decides)
