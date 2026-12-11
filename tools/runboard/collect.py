@@ -29,6 +29,7 @@ its metric files). Unchanged runs are not re-read. Leonardo login nodes kill a p
 after 600 s of CPU time, so the cache matters there.
 """
 import argparse
+import concurrent.futures
 import glob
 import gzip
 import json
@@ -44,6 +45,10 @@ STATUS = {"1": "RUNNING", "2": "SCHEDULED", "3": "FINISHED", "4": "FAILED", "5":
 DEFAULT_METRIC_PATTERNS = [r"loss", r"^lr", r"grad"]
 
 MAX_POINTS = 400          # each curve is thinned to at most this many points
+# Small files are read in parallel: on Atos Lustre one open+read of a tiny file costs ~46 ms,
+# and a run has ~800 one-line param files (11 Dec: 31 s per run serial, 0.8 s with 32 threads).
+POOL = concurrent.futures.ThreadPoolExecutor(max_workers=32)       # file reads
+RUN_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=6)    # runs; separate pool: no deadlock
 CACHE_VERSION = 1
 
 
@@ -63,21 +68,21 @@ def read_meta(path):
     return out
 
 
+def _read_text(p):
+    try:
+        with open(p) as f:
+            return f.read().strip()
+    except (IOError, OSError, UnicodeDecodeError):
+        return None
+
+
 def read_kv_dir(root):
-    """params/ or tags/ dir -> {key: value}; nested dirs give keys with '/'."""
-    out = {}
+    """params/ or tags/ dir -> {key: value}; nested dirs give keys with '/'. Files read in parallel."""
     if not os.path.isdir(root):
-        return out
-    for dirpath, _dirs, files in os.walk(root):
-        for name in files:
-            p = os.path.join(dirpath, name)
-            key = os.path.relpath(p, root)
-            try:
-                with open(p) as f:
-                    out[key] = f.read().strip()
-            except (IOError, OSError, UnicodeDecodeError):
-                pass
-    return out
+        return {}
+    paths = [os.path.join(d, n) for d, _dirs, files in os.walk(root) for n in files]
+    vals = POOL.map(_read_text, paths)
+    return {os.path.relpath(p, root): v for p, v in zip(paths, vals) if v is not None}
 
 
 def metric_files(metrics_dir):
@@ -130,19 +135,17 @@ def clean(v):
 
 # ---------------------------------------------------------------- one run
 
+def _mtime(p):
+    try:
+        return os.stat(p).st_mtime
+    except OSError:
+        return 0.0
+
+
 def run_signature(run_dir):
     files = metric_files(os.path.join(run_dir, "metrics"))
-    newest = 0.0
-    for p in files.values():
-        try:
-            newest = max(newest, os.stat(p).st_mtime)
-        except OSError:
-            pass
-    meta_mtime = 0.0
-    try:
-        meta_mtime = os.stat(os.path.join(run_dir, "meta.yaml")).st_mtime
-    except OSError:
-        pass
+    newest = max(POOL.map(_mtime, list(files.values())), default=0.0)
+    meta_mtime = _mtime(os.path.join(run_dir, "meta.yaml"))
     return "%d:%.0f:%.0f" % (len(files), newest, meta_mtime), max(newest, meta_mtime)
 
 
@@ -151,12 +154,11 @@ def read_run(run_dir, keep):
     meta = read_meta(os.path.join(run_dir, "meta.yaml"))
     tags = read_kv_dir(os.path.join(run_dir, "tags"))
     metrics = {}
-    for key, p in metric_files(os.path.join(run_dir, "metrics")).items():
-        if keep(key):
-            pts = read_metric(p)
-            steps = sorted(pts)
-            steps, _ = thin(steps, steps, 2 * MAX_POINTS)   # keeps the cache small
-            metrics[key] = {s: pts[s] for s in steps}
+    wanted = [(k, p) for k, p in metric_files(os.path.join(run_dir, "metrics")).items() if keep(k)]
+    for (key, _p), pts in zip(wanted, POOL.map(read_metric, [p for _k, p in wanted])):
+        steps = sorted(pts)
+        steps, _ = thin(steps, steps, 2 * MAX_POINTS)       # keeps the cache small
+        metrics[key] = {s: pts[s] for s in steps}
     return {
         "run_id": meta.get("run_id") or os.path.basename(run_dir),
         "name": tags.get("mlflow.runName") or meta.get("run_name") or os.path.basename(run_dir),
@@ -277,18 +279,27 @@ def collect(stores, host, since_days, patterns, cache_path=None):
         if not os.path.isdir(store):
             errors.append("store not found: %s" % store)
             continue
-        for exp_id, exp_name, run_dir in find_run_dirs(store):
+        def load(item):                         # -> (run_dir, sig, rec) or None when skipped
+            exp_id, exp_name, run_dir = item
+            sig, newest = run_signature(run_dir)
+            if cutoff_ms and newest * 1000 < cutoff_ms:
+                return None                     # untouched for since_days: not read at all
+            hit = cache.get(run_dir)
+            if hit and hit["sig"] == sig:
+                return run_dir, sig, hit["rec"], exp_id, exp_name
+            rec = read_run(run_dir, keep)
+            # JSON keys must be str: steps go back to int on read
+            rec["metrics"] = {k: {str(s): v for s, v in p.items()} for k, p in rec["metrics"].items()}
+            return run_dir, sig, rec, exp_id, exp_name
+
+        items = list(find_run_dirs(store))
+        futures = [RUN_POOL.submit(load, it) for it in items]
+        for it, fut in zip(items, futures):
             try:
-                sig, newest = run_signature(run_dir)
-                if cutoff_ms and newest * 1000 < cutoff_ms:
-                    continue                    # untouched for since_days: not read at all
-                hit = cache.get(run_dir)
-                if hit and hit["sig"] == sig:
-                    rec = hit["rec"]
-                else:
-                    rec = read_run(run_dir, keep)
-                    # JSON keys must be str: steps go back to int on read
-                    rec["metrics"] = {k: {str(s): v for s, v in p.items()} for k, p in rec["metrics"].items()}
+                res = fut.result()
+                if res is None:
+                    continue
+                run_dir, sig, rec, exp_id, exp_name = res
                 new_cache[run_dir] = {"sig": sig, "rec": rec}
                 rec = json.loads(json.dumps(rec))          # private copy
                 rec["metrics"] = {k: {int(s): v for s, v in p.items()} for k, p in rec["metrics"].items()}
@@ -297,7 +308,7 @@ def collect(stores, host, since_days, patterns, cache_path=None):
                 if old is None or n_points(rec) > n_points(old):   # same run copied to two stores
                     raw[rec["run_id"]] = rec
             except Exception as e:  # one bad run must not stop the collect
-                errors.append("%s: %s" % (run_dir, e))
+                errors.append("%s: %s" % (it[2], e))
         # every 30 s (and once more below): a killed collect keeps its progress
         if cache_path and time.time() - last_write > 30:
             last_write = time.time()
