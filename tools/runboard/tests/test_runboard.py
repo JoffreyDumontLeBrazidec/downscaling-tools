@@ -93,11 +93,32 @@ def test_cli_and_build(tmp_path):
     with gzip.open(data_dir / "ac.json.gz", "rt") as f:
         d = json.load(f)
     assert "val_mse_metric/sfc_10u/1" in d["runs"][0]["metrics"] or "val_mse_metric/sfc_10u/1" in d["runs"][1]["metrics"]
-    out = runboard.build(str(data_dir), str(tmp_path / "rb.html"))
+    out = runboard.build(str(data_dir), str(tmp_path / "rb.html"), match="lr5e5", profile="t")
     page = Path(out).read_text()
-    assert "__RUNBOARD_DATA__" not in page and "fs242_lr5e5" in page
+    blob = page.split('const DATA_B64 = "')[1].split('"')[0]
+    import base64
+    d = json.loads(gzip.decompress(base64.b64decode(blob)))
+    assert [r["name"] for r in d["runs"]] == ["fs242_lr5e5"] and d["profile"] == "t"   # match filter
+    assert "store" not in d["runs"][0]
 
 
 def test_remote_command_shape():
-    cmd = runboard.remote_command("mn5", {"paths": ["/a", "$HOME"], "find_depth": 3}, 60)
-    assert cmd == "python3 - --host mn5 --since-days 60 --find-depth 3 /a $HOME"
+    cmd = runboard.remote_command("mn5", {"paths": ["/a", "$HOME"], "find_depth": 3}, 60, 540)
+    assert cmd == "timeout 540 python3 - --host mn5 --since-days 60 --find-depth 3 '/a' '$HOME'"
+
+
+def test_old_runs_not_read(tmp_path):
+    store = _store(tmp_path)
+    old = time.time() - 90 * 86400
+    for p in (store / "111" / "r2").rglob("*"):
+        os.utime(p, (old, old))
+    data = collect.collect([str(store)], "ac", 30, collect.DEFAULT_METRIC_PATTERNS, None)
+    assert "r2" not in {r["run_id"] for r in data["runs"]}
+
+
+def test_hosts_json_profiles():
+    cfg = runboard.load_hosts(str(HERE / "hosts.json"))
+    assert cfg["default_profile"] in cfg["profiles"]
+    for prof in cfg["profiles"].values():
+        for h in prof["hosts"].values():
+            assert h["routes"] and h["paths"]

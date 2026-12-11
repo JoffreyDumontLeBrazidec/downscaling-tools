@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>runboard</title>
 <!-- Template for runboard.py build. All UI code is in this one file: HTML, CSS, then JS.
-     Data is inlined at build time in place of the RUNBOARD_DATA marker below.
+     Data is inlined at build time (gzip + base64) in place of the marker below and inflated on load.
      Data shape: {runs:[{run_id,name,host,experiment,status,start_ms,end_ms,max_step,segments,
                          params:{k:v}, tags:{k:v}, metrics:{key:[[steps],[vals]]}, summary:{key:{last,min}}}],
                   hosts:[{host,collected_at,n_runs,errors}], built_at} -->
@@ -56,7 +56,24 @@
 </div>
 <script>
 "use strict";
-const DATA = /*__RUNBOARD_DATA__*/null;
+const DATA_B64 = "__RUNBOARD_DATA_B64__";
+let DATA = null, RUNS = [], BY_UID = {};
+async function loadData() {
+  if (DATA_B64.startsWith("__")) return;                       // template opened directly: no data
+  const bytes = Uint8Array.from(atob(DATA_B64), c => c.charCodeAt(0));
+  const text = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+  DATA = JSON.parse(text);
+  RUNS = DATA.runs;
+  RUNS.forEach(r => { r.uid = r.host + ":" + r.run_id; });
+  BY_UID = Object.fromEntries(RUNS.map(r => [r.uid, r]));
+  // short names: drop the "_"-token prefix shared by every run (e.g. "cordex_alps_esd_edm_v1_")
+  const toks = RUNS.map(r => r.name.split("_"));
+  let n = 0;
+  while (toks.length > 1 && toks.every(t => t.length > n + 1 && t[n] === toks[0][n])) n++;
+  RUNS.forEach(r => { r.short = r.name.split("_").slice(n).join("_"); });
+  PREFIX = n ? toks[0].slice(0, n).join("_") + "_" : "";
+}
+let PREFIX = "";
 
 // ---------------------------------------------------------------- state
 // Everything the view shows is in `state`; it is saved in the URL hash so a view can be bookmarked.
@@ -69,9 +86,6 @@ const state = {
   sel: [],                  // selected run ids, in selection order
   colors: {},               // run id -> palette slot (follows the run, never its rank)
 };
-const RUNS = (DATA && DATA.runs) || [];
-RUNS.forEach(r => { r.uid = r.host + ":" + r.run_id; });
-const BY_UID = Object.fromEntries(RUNS.map(r => [r.uid, r]));
 
 function saveHash() {
   const s = {q: state.q, hosts: state.hosts, metric: state.metric, smooth: state.smooth, x: state.x,
@@ -106,7 +120,7 @@ function colorOf(uid) { const s = state.colors[uid]; return s >= 0 ? PALETTE[s] 
 
 // Value of a column for a run. Built-in columns first, then params.
 const BUILTIN = {
-  name: r => r.name, host: r => r.host, experiment: r => r.experiment, status: r => r.status,
+  name: r => r.short || r.name, host: r => r.host, experiment: r => r.experiment, status: r => r.status,
   step: r => r.max_step, start: r => r.start_ms, end: r => r.end_ms || r.start_ms, seg: r => r.segments,
   last: r => (r.summary[state.metric] || {}).last, min: r => (r.summary[state.metric] || {}).min,
 };
@@ -162,7 +176,7 @@ function renderTable() {
       }).join("") + "</tr>";
   }).join("");
   const errs = (DATA ? DATA.hosts : []).reduce((n, h) => n + h.errors.length, 0);
-  $("status").innerHTML = `${rows.length} / ${RUNS.length} runs · ${state.sel.length} selected` +
+  $("status").innerHTML = (PREFIX ? `names without <code>${PREFIX}</code> · ` : "") + `${rows.length} / ${RUNS.length} runs · ${state.sel.length} selected` +
     (DATA ? ` · built ${date(DATA.built_at * 1000)} UTC` : " · no data: run runboard.py sync") +
     (errs ? ` · <span class="err" title="${DATA.hosts.map(h => h.errors.join("\n")).join("\n")}">${errs} collect errors</span>` : "");
 }
@@ -188,7 +202,7 @@ function renderPlot() {
     }
     const c = colorOf(uid);
     if (state.smooth > 0) traces.push({x: xs, y: ys, mode: "lines", line: {color: c, width: 1}, opacity: 0.25, hoverinfo: "skip", showlegend: false});
-    traces.push({x: xs, y: smooth(ys, state.smooth), mode: "lines", name: `${r.name} (${r.host})`,
+    traces.push({x: xs, y: smooth(ys, state.smooth), mode: "lines", name: `${r.short || r.name} (${r.host})`,
                  line: {color: c, width: 2}, hovertemplate: "%{y:.5g} @ %{x}<extra>%{fullData.name}</extra>"});
   }
   Plotly.react("plot", traces, {
@@ -251,9 +265,10 @@ function setup() {
   };
 }
 
-loadHash();
-setup();
-render();
+loadData().then(() => {
+  if (DATA && DATA.profile) document.title = "runboard " + DATA.profile;
+  loadHash(); setup(); render();
+});
 </script>
 </body>
 </html>

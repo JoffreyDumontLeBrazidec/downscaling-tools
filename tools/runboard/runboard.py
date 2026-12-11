@@ -2,23 +2,26 @@
 """runboard: compare training runs from the MLflow stores of all clusters, in a browser.
 
 On the Mac:
-    python3 runboard.py sync            # pull from every host in hosts.json, then build and open
+    python3 runboard.py sync            # pull every host of the default profile (cordex), build, open
     python3 runboard.py sync ac mn5     # only these hosts
     python3 runboard.py                 # build and open from the last pull (no network)
+    python3 runboard.py sync -p all     # another profile of hosts.json
 
 Files (next to this script unless --data is given):
     hosts.json             ssh routes and MLflow paths per cluster (edit freely)
     collect.py             runs on the cluster (piped through ssh), prints gzip JSON
     viewer.html            the page template: all UI code (HTML, CSS, JS) lives there
-    data/<host>.json.gz    last pull per host (kept when a pull fails)
-    runboard.html          built page = viewer.html + data inlined; open it in any browser
+    data/<profile>/<host>.json.gz   last pull per host (kept when a pull fails)
+    runboard_<profile>.html         built page = viewer.html + data inlined (gzip+base64); open in any browser
 
 Standard library only. No server, no background process.
 """
 import argparse
+import base64
 import gzip
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -33,19 +36,23 @@ def load_hosts(path):
         return json.load(f)
 
 
-def remote_command(host, cfg, since_days):
-    args = [cfg.get("python", "python3"), "-", "--host", host,
-            "--since-days", str(since_days), "--find-depth", str(cfg.get("find_depth", 4))]
+def remote_command(host, cfg, since_days, remote_timeout):
+    """Command run on the cluster. Single quotes keep $USER/$HOME/globs for collect.py to expand
+    there (unquoted, the Mac shell expanded them: 11 Dec bug). `timeout` stops the collect on the
+    cluster when it is too slow, since killing ssh on the Mac does not."""
+    q = lambda x: "'%s'" % x
+    args = ["timeout", str(remote_timeout), cfg.get("python", "python3"), "-", "--host", host,
+            "--since-days", str(since_days), "--find-depth", str(cfg.get("find_depth", 3))]
     for m in cfg.get("metrics", []):
-        args += ["--metric", "'%s'" % m]
-    return " ".join(args + cfg["paths"])
+        args += ["--metric", q(m)]
+    return " ".join(args + [q(p) for p in cfg["paths"]])
 
 
 def pull(host, cfg, since_days, data_dir, timeout, log):
-    """Try each ssh route; write data/<host>.json.gz only on success."""
+    """Try each ssh route; write data/<profile>/<host>.json.gz only on success."""
     with open(os.path.join(HERE, "collect.py"), "rb") as f:
         script = f.read()
-    cmd = remote_command(host, cfg, since_days)
+    cmd = remote_command(host, cfg, since_days, max(60, timeout - 60))
     for route in cfg["routes"]:
         t0 = time.time()
         try:
@@ -87,7 +94,8 @@ def sync(hosts_cfg, names, data_dir, timeout):
         t.join()
 
 
-def load_data(data_dir):
+def load_data(data_dir, match=None):
+    pat = re.compile(match, re.I) if match else None
     runs, hosts = [], []
     if not os.path.isdir(data_dir):
         return runs, hosts
@@ -96,21 +104,25 @@ def load_data(data_dir):
             continue
         with gzip.open(os.path.join(data_dir, fn), "rt") as f:
             d = json.load(f)
+        keep = [r for r in d["runs"] if not pat or
+                pat.search(" ".join((r["name"], r.get("experiment", ""), r.get("store", ""))))]
         hosts.append({"host": d["host"], "collected_at": d["collected_at"],
-                      "n_runs": len(d["runs"]), "errors": d.get("errors", [])[:50]})
-        runs.extend(d["runs"])
+                      "n_runs": len(keep), "errors": d.get("errors", [])[:50]})
+        runs.extend(keep)
     return runs, hosts
 
 
-def build(data_dir, out_path):
-    runs, hosts = load_data(data_dir)
+def build(data_dir, out_path, match=None, profile=""):
+    runs, hosts = load_data(data_dir, match)
     for r in runs:
         r.pop("store", None)
     with open(os.path.join(HERE, "viewer.html")) as f:
         page = f.read()
-    blob = json.dumps({"runs": runs, "hosts": hosts, "built_at": int(time.time())},
-                      separators=(",", ":")).replace("</", "<\\/")
-    page = page.replace("/*__RUNBOARD_DATA__*/null", blob)
+    raw = json.dumps({"runs": runs, "hosts": hosts, "built_at": int(time.time()), "profile": profile},
+                     separators=(",", ":")).encode()
+    # gzip + base64: about 4x smaller than plain JSON; the page inflates it with DecompressionStream
+    blob = base64.b64encode(gzip.compress(raw, 6)).decode()
+    page = page.replace("__RUNBOARD_DATA_B64__", blob)
     with open(out_path, "w") as f:
         f.write(page)
     print("built %s: %d runs from %d hosts" % (out_path, len(runs), len(hosts)))
@@ -120,22 +132,29 @@ def build(data_dir, out_path):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("cmd", nargs="?", default="build", choices=["build", "sync"])
-    ap.add_argument("hosts", nargs="*", help="hosts to sync (default: all in hosts.json)")
+    ap.add_argument("hosts", nargs="*", help="hosts to sync (default: all hosts of the profile)")
+    ap.add_argument("-p", "--profile", default=None, help="profile in hosts.json (default: its default_profile)")
     ap.add_argument("--config", default=os.path.join(HERE, "hosts.json"))
-    ap.add_argument("--data", default=os.path.join(HERE, "data"))
-    ap.add_argument("--out", default=os.path.join(HERE, "runboard.html"))
-    ap.add_argument("--timeout", type=int, default=900, help="seconds per host")
+    ap.add_argument("--data", default=None, help="default: data/<profile>")
+    ap.add_argument("--out", default=None, help="default: runboard_<profile>.html")
+    ap.add_argument("--timeout", type=int, default=600, help="seconds per host (the cluster side stops 60 s earlier)")
     ap.add_argument("--no-open", action="store_true")
     a = ap.parse_args(argv)
 
+    allcfg = load_hosts(a.config)
+    profile = a.profile or allcfg["default_profile"]
+    if profile not in allcfg["profiles"]:
+        sys.exit("unknown profile %s (known: %s)" % (profile, list(allcfg["profiles"])))
+    cfg = allcfg["profiles"][profile]
+    data_dir = a.data or os.path.join(HERE, "data", profile)
+    out_path = a.out or os.path.join(HERE, "runboard_%s.html" % profile)
     if a.cmd == "sync":
-        cfg = load_hosts(a.config)
         names = a.hosts or list(cfg["hosts"])
         unknown = [n for n in names if n not in cfg["hosts"]]
         if unknown:
             sys.exit("unknown hosts: %s (known: %s)" % (unknown, list(cfg["hosts"])))
-        sync(cfg, names, a.data, a.timeout)
-    out = build(a.data, a.out)
+        sync(cfg, names, data_dir, a.timeout)
+    out = build(data_dir, out_path, cfg.get("match"), profile)
     if not a.no_open:
         webbrowser.open("file://" + os.path.abspath(out))
 

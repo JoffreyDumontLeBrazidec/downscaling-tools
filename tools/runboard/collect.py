@@ -143,7 +143,7 @@ def run_signature(run_dir):
         meta_mtime = os.stat(os.path.join(run_dir, "meta.yaml")).st_mtime
     except OSError:
         pass
-    return "%d:%.0f:%.0f" % (len(files), newest, meta_mtime)
+    return "%d:%.0f:%.0f" % (len(files), newest, meta_mtime), max(newest, meta_mtime)
 
 
 def read_run(run_dir, keep):
@@ -237,6 +237,23 @@ def find_stores(base, depth):
     return sorted(set(os.path.realpath(p) for p in out))
 
 
+def write_cache(cache_path, patterns, old, new):
+    """Write old entries updated with new ones (stores not reached this time keep their entries)."""
+    try:
+        d = os.path.dirname(cache_path)
+        if d and not os.path.isdir(d):
+            os.makedirs(d)
+        merged = dict(old)
+        merged.update(new)
+        tmp = cache_path + ".tmp"
+        with gzip.open(tmp, "wt") as f:
+            json.dump({"version": CACHE_VERSION, "patterns": patterns, "runs": merged}, f)
+        os.rename(tmp, cache_path)
+    except Exception as e:
+        return "cache not written: %s" % e
+    return None
+
+
 def collect(stores, host, since_days, patterns, cache_path=None):
     keep_re = [re.compile(p) for p in patterns]
 
@@ -255,13 +272,16 @@ def collect(stores, host, since_days, patterns, cache_path=None):
             cache = {}
 
     raw, errors, new_cache = {}, [], {}
+    last_write = time.time()
     for store in stores:
         if not os.path.isdir(store):
             errors.append("store not found: %s" % store)
             continue
         for exp_id, exp_name, run_dir in find_run_dirs(store):
             try:
-                sig = run_signature(run_dir)
+                sig, newest = run_signature(run_dir)
+                if cutoff_ms and newest * 1000 < cutoff_ms:
+                    continue                    # untouched for since_days: not read at all
                 hit = cache.get(run_dir)
                 if hit and hit["sig"] == sig:
                     rec = hit["rec"]
@@ -278,18 +298,17 @@ def collect(stores, host, since_days, patterns, cache_path=None):
                     raw[rec["run_id"]] = rec
             except Exception as e:  # one bad run must not stop the collect
                 errors.append("%s: %s" % (run_dir, e))
+        # every 30 s (and once more below): a killed collect keeps its progress
+        if cache_path and time.time() - last_write > 30:
+            last_write = time.time()
+            err = write_cache(cache_path, patterns, cache, new_cache)
+            if err:
+                errors.append(err)
 
     if cache_path:
-        try:
-            d = os.path.dirname(cache_path)
-            if d and not os.path.isdir(d):
-                os.makedirs(d)
-            tmp = cache_path + ".tmp"
-            with gzip.open(tmp, "wt") as f:
-                json.dump({"version": CACHE_VERSION, "patterns": patterns, "runs": new_cache}, f)
-            os.rename(tmp, cache_path)
-        except Exception as e:
-            errors.append("cache not written: %s" % e)
+        err = write_cache(cache_path, patterns, cache, new_cache)
+        if err:
+            errors.append(err)
 
     children = {}
     for r in raw.values():

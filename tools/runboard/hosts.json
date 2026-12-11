@@ -1,36 +1,92 @@
 {
-  "_doc": "One entry per cluster. 'routes': ssh command prefixes tried in order (next one only when ssh itself fails, exit 255); the remote command is appended, collect.py goes on stdin. 'paths': MLflow stores or base dirs searched for <run>/logs/mlflow (no spaces, globs and $USER ok). Routes copied from docs scripts/fleet_collect.sh.",
-  "since_days": 120,
-  "hosts": {
-    "ac": {
-      "routes": ["ssh -o BatchMode=yes -o ConnectTimeout=25 -o ControlPath=none ac6-100"],
-      "python": "python3",
-      "paths": ["/home/ecm5702/scratch/aifs/logs/mlflow", "/ec/res4/scratch/ecm5702", "/ec/res4/hpcperm/ecm5702"]
+  "_doc": "Profiles of clusters to pull. Per host: 'routes' = ssh command prefixes tried in order (the next one only when ssh itself fails, exit 255); the remote command is appended and collect.py goes on stdin. 'paths' = MLflow stores or base dirs searched for <run>/logs/mlflow down to 'find_depth' levels; $USER/$HOME are expanded on the cluster. Keep paths narrow: a search over all of scratch does not finish (11 Dec: AC scratch depth 4 > 10 min). Routes copied from docs scripts/fleet_collect.sh. 'match' (optional, per profile) = regex a run's name, experiment or store path must contain.",
+  "default_profile": "cordex",
+  "profiles": {
+    "cordex": {
+      "since_days": 60,
+      "match": "cordex",
+      "hosts": {
+        "ac": {
+          "routes": [
+            "ssh -o BatchMode=yes -o ConnectTimeout=25 -o ControlPath=none ac6-100"
+          ],
+          "paths": [
+            "/ec/res4/scratch/ecm5702/cordex-ml-bench"
+          ],
+          "find_depth": 3
+        },
+        "mn5": {
+          "routes": [
+            "ssh -o BatchMode=yes -o ConnectTimeout=25 -o HostName=alogin1.bsc.es -o ControlPath=none mn5",
+            "ssh -o BatchMode=yes -o ConnectTimeout=25 -o HostName=glogin1.bsc.es -o ControlPath=none mn5"
+          ],
+          "paths": [
+            "/gpfs/projects/ehpc01/ecm800825/cordex-ml-bench",
+            "/gpfs/scratch/ehpc01/jdumontl/outputs"
+          ],
+          "find_depth": 3
+        },
+        "leonardo": {
+          "routes": [
+            "ssh -o BatchMode=yes -o ConnectTimeout=25 leonardo",
+            "ssh -o BatchMode=yes -o ConnectTimeout=25 -o HostName=login05-ext.leonardo.cineca.it -o ControlPath=none -o ProxyCommand='ssh -o BatchMode=yes -W %h:%p hpc-login' leonardo"
+          ],
+          "paths": [
+            "/leonardo_scratch/large/userexternal/$USER/cordex-ml-bench"
+          ],
+          "find_depth": 3
+        }
+      }
     },
-    "jupiter": {
-      "routes": ["ssh -o BatchMode=yes -o ConnectTimeout=25 ac6-100 ssh -o BatchMode=yes jupiter"],
-      "python": "python3",
-      "paths": ["/e/data1/jureap-data/ecmwf/users/jdumont"],
-      "find_depth": 5
-    },
-    "leonardo": {
-      "routes": [
-        "ssh -o BatchMode=yes -o ConnectTimeout=25 leonardo",
-        "ssh -o BatchMode=yes -o ConnectTimeout=25 -o HostName=login05-ext.leonardo.cineca.it -o ControlPath=none -o ProxyCommand='ssh -o BatchMode=yes -W %h:%p hpc-login' leonardo"
-      ],
-      "python": "python3",
-      "paths": ["/leonardo_work/DestE_340_26/users/$USER", "/leonardo_work/DestE_340_25/output/jdumontl/downscaling/logs/mlflow"],
-      "find_depth": 5
-    },
-    "mn5": {
-      "routes": [
-        "ssh -o BatchMode=yes -o ConnectTimeout=25 -o HostName=alogin1.bsc.es -o ControlPath=none mn5",
-        "ssh -o BatchMode=yes -o ConnectTimeout=25 -o HostName=glogin1.bsc.es -o ControlPath=none mn5",
-        "ssh -o BatchMode=yes -o ConnectTimeout=25 -o HostName=glogin1.bsc.es -o ControlPath=none -o ProxyCommand='ssh -o BatchMode=yes -W %h:%p hpc-login' mn5"
-      ],
-      "python": "python3",
-      "paths": ["/gpfs/scratch/ehpc01/jdumontl/outputs", "/gpfs/scratch/ehpc01/ecm743736/aifs/ecm743736/logs/mlflow", "$HOME"],
-      "find_depth": 4
+    "all": {
+      "since_days": 60,
+      "hosts": {
+        "ac": {
+          "routes": [
+            "ssh -o BatchMode=yes -o ConnectTimeout=25 -o ControlPath=none ac6-100"
+          ],
+          "paths": [
+            "/ec/res4/scratch/ecm5702/aifs/logs/mlflow",
+            "/ec/res4/scratch/ecm5702/cordex-ml-bench",
+            "/ec/res4/scratch/ecm5702/w1box_ac",
+            "/ec/res4/scratch/ecm5702/rw_e2"
+          ],
+          "find_depth": 3
+        },
+        "jupiter": {
+          "routes": [
+            "ssh -o BatchMode=yes -o ConnectTimeout=25 ac6-100 ssh -o BatchMode=yes jupiter"
+          ],
+          "paths": [
+            "/e/data1/jureap-data/ecmwf/users/jdumont/outputs/logs/mlflow",
+            "/e/data1/jureap-data/ecmwf/users/jdumont/agent-work",
+            "/e/data1/jureap-data/ecmwf/users/jdumont/sandbox"
+          ],
+          "find_depth": 4
+        },
+        "leonardo": {
+          "routes": [
+            "ssh -o BatchMode=yes -o ConnectTimeout=25 leonardo",
+            "ssh -o BatchMode=yes -o ConnectTimeout=25 -o HostName=login05-ext.leonardo.cineca.it -o ControlPath=none -o ProxyCommand='ssh -o BatchMode=yes -W %h:%p hpc-login' leonardo"
+          ],
+          "paths": [
+            "/leonardo_scratch/large/userexternal/$USER",
+            "/leonardo_work/DestE_340_26/users/$USER"
+          ],
+          "find_depth": 4
+        },
+        "mn5": {
+          "routes": [
+            "ssh -o BatchMode=yes -o ConnectTimeout=25 -o HostName=alogin1.bsc.es -o ControlPath=none mn5",
+            "ssh -o BatchMode=yes -o ConnectTimeout=25 -o HostName=glogin1.bsc.es -o ControlPath=none mn5"
+          ],
+          "paths": [
+            "/gpfs/scratch/ehpc01/jdumontl/outputs",
+            "/gpfs/projects/ehpc01/ecm800825"
+          ],
+          "find_depth": 4
+        }
+      }
     }
   }
 }
