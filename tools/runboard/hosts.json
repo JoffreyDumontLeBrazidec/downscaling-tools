@@ -1,0 +1,36 @@
+{
+  "_doc": "One entry per cluster. 'routes': ssh command prefixes tried in order (next one only when ssh itself fails, exit 255); the remote command is appended, collect.py goes on stdin. 'paths': MLflow stores or base dirs searched for <run>/logs/mlflow (no spaces, globs and $USER ok). Routes copied from docs scripts/fleet_collect.sh.",
+  "since_days": 120,
+  "hosts": {
+    "ac": {
+      "routes": ["ssh -o BatchMode=yes -o ConnectTimeout=25 -o ControlPath=none ac6-100"],
+      "python": "python3",
+      "paths": ["/home/ecm5702/scratch/aifs/logs/mlflow", "/ec/res4/scratch/ecm5702", "/ec/res4/hpcperm/ecm5702"]
+    },
+    "jupiter": {
+      "routes": ["ssh -o BatchMode=yes -o ConnectTimeout=25 ac6-100 ssh -o BatchMode=yes jupiter"],
+      "python": "python3",
+      "paths": ["/e/data1/jureap-data/ecmwf/users/jdumont"],
+      "find_depth": 5
+    },
+    "leonardo": {
+      "routes": [
+        "ssh -o BatchMode=yes -o ConnectTimeout=25 leonardo",
+        "ssh -o BatchMode=yes -o ConnectTimeout=25 -o HostName=login05-ext.leonardo.cineca.it -o ControlPath=none -o ProxyCommand='ssh -o BatchMode=yes -W %h:%p hpc-login' leonardo"
+      ],
+      "python": "python3",
+      "paths": ["/leonardo_work/DestE_340_26/users/$USER", "/leonardo_work/DestE_340_25/output/jdumontl/downscaling/logs/mlflow"],
+      "find_depth": 5
+    },
+    "mn5": {
+      "routes": [
+        "ssh -o BatchMode=yes -o ConnectTimeout=25 -o HostName=alogin1.bsc.es -o ControlPath=none mn5",
+        "ssh -o BatchMode=yes -o ConnectTimeout=25 -o HostName=glogin1.bsc.es -o ControlPath=none mn5",
+        "ssh -o BatchMode=yes -o ConnectTimeout=25 -o HostName=glogin1.bsc.es -o ControlPath=none -o ProxyCommand='ssh -o BatchMode=yes -W %h:%p hpc-login' mn5"
+      ],
+      "python": "python3",
+      "paths": ["/gpfs/scratch/ehpc01/jdumontl/outputs", "/gpfs/scratch/ehpc01/ecm743736/aifs/ecm743736/logs/mlflow", "$HOME"],
+      "find_depth": 4
+    }
+  }
+}
