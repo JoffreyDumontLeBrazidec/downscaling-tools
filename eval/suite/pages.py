@@ -292,9 +292,15 @@ def exceedance(values, *, low_tail: bool = False) -> tuple[np.ndarray, np.ndarra
 
 
 def tc_distribution_page(tc_reads: dict[str, Path], cache_dir: Path | None, out_stem: Path,
-                         *, wind_col: str = "maxwind300_ms") -> tuple[list[Path], dict]:
+                         *, wind_col: str = "maxwind300_ms",
+                         references: dict[str, Path] | None = None) -> tuple[list[Path], dict]:
     """Central pressure and maximum wind of every member at every storm case (storm_ok cases of the first run),
-    model(s), input and target members, and IBTrACS at the same cases."""
+    model(s), input and target members, and IBTrACS at the same cases.
+
+    ``references``: tc_structure reads of deterministic reference forecasts (label -> folder), e.g. the 4.4 km
+    IFS forecast. Their ``model`` rows at the storm cases of the first read are drawn in the target role (black),
+    counted as forecasts, not members. A reference that covers fewer leads (iekm stops at +120 h) enters only at
+    the cases it has; ``info["references"]`` gives its cases and leads."""
     import matplotlib.pyplot as plt
     import pandas as pd
 
@@ -317,6 +323,14 @@ def tc_distribution_page(tc_reads: dict[str, Path], cache_dir: Path | None, out_
     truth_copied = tc_truth_is_copied(truth)
     if not truth_copied:
         series += [(TARGET, truth, role_style("truth"))]
+    ref_info = {}
+    for lab, d in (references or {}).items():
+        rdf = pd.read_csv(Path(d) / "cases.csv", dtype={"date": str})
+        r = members(rdf, "model")
+        series += [(lab, r, {**role_style("truth"), "unit": "forecasts"})]
+        ref_info[lab] = {"forecasts_found": int(len(r)),
+                         "cases_in_read": int(len({k for k in zip(rdf.event, rdf.date, rdf.lead.astype(int))} & kset)),
+                         "leads": sorted({int(x) for x in r.lead})}
     bt_p, bt_w = [], []
     if cache_dir:
         from datetime import datetime, timedelta
@@ -333,6 +347,8 @@ def tc_distribution_page(tc_reads: dict[str, Path], cache_dir: Path | None, out_
             "ibtracs_fixes": len(bt_p)}
     if truth_copied:
         info["target"] = COPIED_TARGET_NOTE
+    if ref_info:
+        info["references"] = ref_info
     # Exceedance curves (owner 26 Nov 2026: no Gaussian kernel, no negative winds): share of members (or of
     # IBTrACS fixes) with wind >= w, and with central pressure <= p, on a log axis that shows the tail.
     with eval_style():
@@ -350,7 +366,7 @@ def tc_distribution_page(tc_reads: dict[str, Path], cache_dir: Path | None, out_
                 continue
             for name, v, st in samples:
                 x, y = exceedance(v, low_tail=deep_is_low)
-                ax.step(x, y, where="post" if deep_is_low else "pre", label=f"{name} ({v.size} members)", color=st["color"],
+                ax.step(x, y, where="post" if deep_is_low else "pre", label=f"{name} ({v.size} {st.get('unit', 'members')})", color=st["color"],
                         linestyle=st.get("linestyle", "-"), linewidth=st.get("linewidth", 2))
             if b.size:
                 x, y = exceedance(b, low_tail=deep_is_low)
@@ -367,5 +383,5 @@ def tc_distribution_page(tc_reads: dict[str, Path], cache_dir: Path | None, out_
             ax.grid(True, which="both", alpha=0.3)
         axes[1].legend(loc="upper right", fontsize=8.5)
         fig.suptitle(f"Tropical cyclones: {info['cases']} cases, {len(info['events'])} storms, "
-                     f"{info['dates']} start dates, every member", fontsize=11)
+                     f"{info['dates']} start dates, members that hold the storm", fontsize=11)
         return save_figure(fig, out_stem, close=True), info

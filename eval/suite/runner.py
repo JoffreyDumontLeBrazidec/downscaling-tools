@@ -136,7 +136,8 @@ def _stills(runs: dict[str, Path], case, date: str, out: Path, grid: str | None)
 
 def build_suite(runs: dict[str, Path], cases: CaseList, out: Path, *, obs: dict[str, Path] | None = None,
                 tc: dict[str, Path] | None = None, tc_cache: Path | None = None, only=None,
-                maps_all_runs: bool = False, cells: bool = False, ibtracs_csv: Path | None = None) -> dict:
+                maps_all_runs: bool = False, cells: bool = False, ibtracs_csv: Path | None = None,
+                tc_reference: dict[str, Path] | None = None) -> dict:
     out = Path(out)
     work = out / "work"
     out.mkdir(parents=True, exist_ok=True)
@@ -299,7 +300,7 @@ def build_suite(runs: dict[str, Path], cases: CaseList, out: Path, *, obs: dict[
             raise ValueError("no tc_structure read given (--tc LABEL=DIR)")
         from eval.suite.pages import tc_distribution_page
 
-        files, info = tc_distribution_page(tc, tc_cache, out / "09_tc_distribution")
+        files, info = tc_distribution_page(tc, tc_cache, out / "09_tc_distribution", references=tc_reference)
         return files, json.dumps(info)
 
     page("09", "tc_dist: storm pressure and wind against IBTrACS", tc_dist)

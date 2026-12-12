@@ -303,3 +303,31 @@ def test_copied_truth_row_is_dropped_from_scores_page():
     assert not truth_row_is_copied(pd.DataFrame(real))
     single = [dict(b, members=1) for b in base]
     assert not truth_row_is_copied(pd.DataFrame(single))
+
+
+def test_tc_reference_forecast_drawn_in_target_role(tmp_path):
+    """Owner 11 Dec 2026: the 4.4 km IFS forecast is a reference curve (black) on page 09, counted as forecasts,
+    and enters only at the storm cases of the first read that it covers (iekm stops at +120 h)."""
+    import pandas as pd
+
+    from eval.suite.pages import tc_distribution_page
+
+    rows = []
+    for lead in (24, 72, 240):
+        for field in ("model", "input"):
+            for m in range(10):
+                rows.append(dict(event="s", date="20260901", lead=lead, field=field, member=m, storm_ok=1, found=1,
+                                 pmin_hpa=960.0 + m, maxwind300_ms=30.0 + m))
+    model = tmp_path / "model"
+    model.mkdir()
+    pd.DataFrame(rows).to_csv(model / "cases.csv", index=False)
+    ref = tmp_path / "iekm"
+    ref.mkdir()
+    pd.DataFrame([dict(event="s", date="20260901", lead=lead, field="model", member=0, storm_ok=1, found=1,
+                       pmin_hpa=940.0, maxwind300_ms=50.0) for lead in (24, 72, 120)]).to_csv(ref / "cases.csv",
+                                                                                         index=False)
+    files, info = tc_distribution_page({"model": model}, None, tmp_path / "p09",
+                                       references={"4.4 km IFS forecast": ref})
+    assert files
+    r = info["references"]["4.4 km IFS forecast"]
+    assert r == {"forecasts_found": 2, "cases_in_read": 2, "leads": [24, 72]}

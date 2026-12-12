@@ -49,6 +49,10 @@ def register(subparsers) -> argparse.ArgumentParser:
                    help="obs_points results folder (summary.csv) per run, for page 06.")
     p.add_argument("--tc", action="append", metavar="LABEL=DIR",
                    help="tc_structure results folder (cases.csv) per run, for page 09.")
+    p.add_argument("--tc-reference", action="append", metavar="LABEL=DIR",
+                   help="tc_structure results folder of a deterministic reference forecast (e.g. the 4.4 km IFS "
+                        "forecast, one member per file), drawn on page 09 in the target role (black). Only its "
+                        "storm cases that are also cases of the first --tc read enter.")
     p.add_argument("--tc-cache", type=Path, default=None, help="tc_obs cache (best_track.csv) for IBTrACS on page 09.")
     p.add_argument("--ibtracs-csv", type=Path, default=None,
                    help="NOAA IBTrACS csv (v04): with no --tc read, page 03 picks the deepest best-track fix inside the "
@@ -77,6 +81,7 @@ def run(args: argparse.Namespace) -> dict:
             print(f"attach-target {label}: {attach_target(d, args.attach_target)}")
     record = build_suite(_kv(args.run, "run"), load_case_list(args.cases), args.out, obs=_kv(args.obs, "obs"),
                          tc=_kv(args.tc, "tc"), tc_cache=args.tc_cache, only=args.only,
+                         tc_reference=_kv(args.tc_reference, "tc-reference"),
                          maps_all_runs=args.maps_all_runs, cells=args.cells,
                          ibtracs_csv=args.ibtracs_csv)
     for p in record["pages"]:
