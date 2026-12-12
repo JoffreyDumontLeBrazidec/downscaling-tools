@@ -3,7 +3,7 @@
 # Refuses to start without the bit-identity gate. The predictor skips files that exist, so a requeue continues.
 # Usage: sbatch --job-name=xset_<row>_<i> xset_predict.sbatch <ROW> <yyyymmdd> [<yyyymmdd> ...]
 #SBATCH --job-name=xset_p
-#SBATCH --account=gkpdm
+#SBATCH --account=e-sta-destine
 #SBATCH --partition=booster
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4

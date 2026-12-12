@@ -17,9 +17,10 @@ venv: /e/data1/jureap-data/ecmwf/users/jdumont/venvs/.ds
 scheduler:
   qos: normal
   # Atos infers the partition from the QOS; Julich does not, and also requires
-  # an account. Rendered verbatim by eval/jobs/renderer.py.
+  # an account (e-sta-destine for every new job since 12 Dec 2026; gkpdm only
+  # for jobs queued before). Rendered verbatim by eval/jobs/renderer.py.
   extra_directives:
-    - "--account=gkpdm"
+    - "--account=e-sta-destine"
     - "--partition=booster"
   default_time: "04:00:00"
   default_mem: 64G

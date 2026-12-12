@@ -12,7 +12,7 @@
 #SBATCH --cpus-per-task=72
 #SBATCH --hint=nomultithread
 #SBATCH --exclusive
-#SBATCH --account=gkpdm
+#SBATCH --account=e-sta-destine
 #SBATCH -p booster
 #SBATCH --time=12:00:00
 #SBATCH --output=/e/data1/jureap-data/ecmwf/users/jdumont/sandbox/20261117-regression-baseline/logs/%x_%j.out

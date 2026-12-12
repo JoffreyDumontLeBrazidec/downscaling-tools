@@ -1,7 +1,7 @@
 #!/bin/bash
 # Network-health audit of several checkpoints, one job (review note s4 tier C). CPU checks by default; set
 # HEALTH_GPU_ARGS="--gpu --bundles <b1.nc> <b2.nc>" for checks 2, 4, 7, 8, 9. Readings only; nothing is modified.
-#   Jupiter: sbatch --account=<e-sta-destine|gkpdm> --partition=booster --gres=gpu:1 health/slurm/audit.sbatch CKPT...
+#   Jupiter: sbatch --account=e-sta-destine --partition=booster --gres=gpu:1 health/slurm/audit.sbatch CKPT...
 #   Atos AG: sbatch --qos=ng --gpus=1 health/slurm/audit.sbatch CKPT...   (CPU only: --qos=nf, no --gpus)
 # Environment: HEALTH_ENV = a script that puts python + numpy + yaml (+ torch and the model code for --gpu) on PATH.
 #   Jupiter: module load Stages/2025 GCCcore/.13.3.0 Python/3.12.3; source /e/data1/jureap-data/ecmwf/users/jdumont/venvs/.ds
