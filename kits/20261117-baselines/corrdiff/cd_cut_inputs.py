@@ -7,8 +7,10 @@ points inside the E2 box + 1.5 deg (the E2-v4 in_lres crop) are regridded to the
 the training export (cd_export: inverse squared chord distance, 4 nearest), so the network sees the same kind of field.
 Evaluation points: lat / lon of the ENS9 row file of the date (all leads share them; checked).
 
-    python3 cd_cut_inputs.py --work A --out DIR --date 20240804 [--date ...]
-Writes DIR/cdin_<date>.npz: xc (6, 10, 70, 216, 432) float32, variables, leads, elat, elon (evaluation points).
+    python3 cd_cut_inputs.py --work A --out DIR --date 20240804 [--date ...] [--vars 10u,10v,...]
+Writes DIR/cdin_<date>.npz: xc (leads, 10, n_vars, 216, 432) float32, variables, leads, elat, elon (evaluation points).
+Leads = xset_common.LEADS (XSET_LEADS of the set, e.g. 20 leads for S24). --vars keeps only those variables (the
+network's dataset.input_variables) to shrink the file for the copy; cd_predict.py fills the unused ones with zeros.
 """
 import argparse
 import sys
@@ -30,6 +32,7 @@ def main():
     ap.add_argument("--work", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--date", action="append", required=True)
+    ap.add_argument("--vars", default="", help="comma list of variables to keep (default: all of the store)")
     a = ap.parse_args()
     import netCDF4
     import zarr
@@ -50,9 +53,12 @@ def main():
             w_sel = sel
         assert np.array_equal(sel, w_sel), "the O320 grid differs between dates"
         idx, ww = w
-        xc = np.empty((len(LEADS), 10, len(g.attrs["variables"]), G.NYC, G.NXC), np.float32)
+        allv = list(g.attrs["variables"])
+        keep = [v for v in a.vars.split(",") if v] or allv
+        vi = [allv.index(v) for v in keep]
+        xc = np.empty((len(LEADS), 10, len(keep), G.NYC, G.NXC), np.float32)
         for li in range(len(LEADS)):
-            x = np.asarray(g["data"][li], np.float32)[..., sel]                   # (70, 10, n_sel)
+            x = np.asarray(g["data"][li], np.float32)[vi][..., sel]              # (n_vars, 10, n_sel)
             xc[li] = np.moveaxis((x[..., idx] * ww).sum(-1), 1, 0).reshape(10, -1, G.NYC, G.NXC)
         pts = []
         for L in LEADS:
@@ -60,7 +66,7 @@ def main():
                 pts.append((np.asarray(t["lat_hres"][:]), np.asarray(t["lon_hres"][:])))
         assert all(np.array_equal(p[0], pts[0][0]) and np.array_equal(p[1], pts[0][1]) for p in pts)
         assert np.isfinite(xc).all(), d
-        np.savez(O / f"cdin_{d}.npz", xc=xc, variables=np.array(g.attrs["variables"]), leads=np.array(LEADS),
+        np.savez(O / f"cdin_{d}.npz", xc=xc, variables=np.array(keep), leads=np.array(LEADS),
                  elat=pts[0][0], elon=pts[0][1], date=d, n_o320_box=sel.size)
         print(f"CUT {d}: {sel.size} O320 box points, {pts[0][0].size} evaluation points", flush=True)
     print("CUT_DONE", flush=True)

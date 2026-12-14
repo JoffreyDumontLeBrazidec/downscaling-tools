@@ -53,6 +53,8 @@ def main():
     ap.add_argument("--num-steps", type=int, default=18)
     ap.add_argument("--sigma-max", type=float, default=800.0)
     ap.add_argument("--sigma-min", type=float, default=0.002)
+    ap.add_argument("--dates", default="", help="comma list: only these start dates (default: every cdin file)")
+    ap.add_argument("--leads", default="", help="comma list: only these leads (default: every lead of the file)")
     a = ap.parse_args()
     from functools import partial
 
@@ -95,7 +97,15 @@ def main():
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     files = sorted(Path(a.inputs).glob("cdin_*.npz"))
-    jobs = [(f, li) for f in files for li in range(6)]
+    if a.dates:
+        files = [f for f in files if f.stem.split("_")[1] in a.dates.split(",")]
+    want = {int(x) for x in a.leads.split(",") if x}
+    jobs = []
+    for f in files:
+        with np.load(f) as z0:
+            jobs += [(f, li) for li, L in enumerate(z0["leads"]) if not want or int(L) in want]
+    print(f"rank {rank}: {len(jobs[rank::world])} of {len(jobs)} (date, lead) jobs", flush=True)
+    cache = [None, None]
     for f, li in jobs[rank::world]:
         z = np.load(f)
         d, lead = str(z["date"]), int(z["leads"][li])
@@ -103,13 +113,21 @@ def main():
         if name.exists():
             continue
         t0 = time.time()
+        if cache[0] != f:                     # npz members are re-read on every access: read xc once per file
+            cache[:] = [f, np.asarray(z["xc"])]
+        xc_all = cache[1]
         vars_ = [str(v) for v in z["variables"]]
-        order = [vars_.index(v) for v in ds.all_in]          # the export's 70-variable order
+        missing = [v for v in ds.input_variables if v not in vars_]
+        assert not missing, f"{f.name} lacks network inputs {missing}"
+        have = [(j, vars_.index(v)) for j, v in enumerate(ds.all_in) if v in vars_]   # unused variables stay 0
         bw = G.bilinear_weights(z["elat"], z["elon"])
         valid = start_time(d) + datetime.timedelta(hours=lead)
         preds, full1 = [], None
-        for k in range(z["xc"].shape[1]):
-            x = ds.coarse_input(z["xc"][li, k][order], valid)
+        for k in range(xc_all.shape[1]):
+            xk = np.zeros((len(ds.all_in),) + xc_all.shape[-2:], np.float32)   # the export's 70-variable order
+            for j, i in have:
+                xk[j] = xc_all[li, k, i]
+            x = ds.coarse_input(xk, valid)
             img_lr = torch.from_numpy(x[None]).to(dev).to(memory_format=torch.channels_last)
             mean = regression_step(net=net_reg, img_lr=img_lr, latents_shape=(1, n_out, *img_shape))
             seed = derive_draw_seed(SEED_BASE, int(d), lead, k)
