@@ -1,8 +1,8 @@
 """tc_structure evaluator: tropical-cyclone structure (centre, Pmin, tangential-wind
 profile, radius of maximum wind, wind radii, circulation vorticity, asymmetry,
 wind-pressure relation, centre displacement) for model, truth and input, and the
-organisation of the wind texture around the centre (spiral bands and < 40 km streaks:
- band_* / streak_* / an6_16_out columns, streaks.py; added 14 Dec 2026).
+organisation of the wind texture around the centre (spiral bands and fine streaks:
+band_* / streak_* / an6_16_out columns of the model and truth rows, streaks.py; added 14 Dec 2026).
 
 Design and validation: docs/epics/fine-scale-o320-o1280/in-progress/
 20260923_physical_realism_scores.md. Diagnostic only: not in any default group and

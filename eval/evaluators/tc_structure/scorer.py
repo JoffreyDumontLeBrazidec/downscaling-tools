@@ -17,6 +17,8 @@ UNITS = {
     "pmin_hpa": "hPa", "displacement_km": "km", "rmw_km": "km", "vmax_tan_ms": "m/s",
     "maxwind300_ms": "m/s", "r34_km": "km", "r50_km": "km", "zeta50_s": "1/s",
     "zeta100_s": "1/s", "zeta200_s": "1/s", "asym_rmw": "fraction",
+    "band_std_ms": "m/s", "band_arc": "fraction", "band_spiral_deg": "deg",
+    "streak_std_ms": "m/s", "streak_arc": "fraction", "streak_spiral_deg": "deg", "an6_16_out": "fraction",
 }
 METRIC_BANDS = ("24-48", "96-120", "all")
 

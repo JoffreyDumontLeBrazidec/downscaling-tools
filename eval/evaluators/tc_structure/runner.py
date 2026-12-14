@@ -83,7 +83,7 @@ from eval.shared.native_input import (
 )
 
 from .core import StructureParams, find_centre, gc_distance_km, measure_structure
-from .streaks import STREAK_COLS, streak_scores
+from .streaks import STREAK_COLS, PointMesh, streak_scores
 
 LOG = logging.getLogger(__name__)
 
@@ -94,6 +94,9 @@ DEFAULT_BANDS = {
     "24": [24], "48": [48], "72": [72], "96": [96], "120": [120],
     "24-48": [24, 48], "96-120": [96, 120], "all": None,
 }
+# the streak local grid is +-500 km; x 1.25 leaves room for the hull margin and for the change of the
+# longitude scale between the first guess and a member centre
+STREAK_REACH_KM = 625.0
 CASE_COLS = ["arm", "event", "date", "lead", "field", "member", "storm_ok", "found", "reason",
              "box_min_hpa", "pmin_hpa", "centre_lat", "centre_lon", "fg_lat", "fg_lon",
              "fg_pmin_hpa", "displacement_km", "rmw_km", "vmax_tan_ms", "vmax_tan_bin_ms",
@@ -325,6 +328,7 @@ def measure_file(path: Path, ymd: int, step: int, events, params: StructureParam
             track[ev.name] = (fg["lat"], fg["lon"], int(step))
         elif state is not None:
             track[ev.name] = "lost"
+        mesh = None     # streaks.PointMesh of this file and storm, built at the first measured row; False = it failed
         for fname, _ in FIELDS:
             arr = data[fname]
             for k in ks:
@@ -359,11 +363,19 @@ def measure_file(path: Path, ymd: int, step: int, events, params: StructureParam
                                            np.where(inner, arr[k, :, 1], np.nan),
                                            c["lat"], c["lon"], params)
                 row.update(found=1, **{kk: sc[kk] for kk in sc if kk in CASE_COLS})
-                try:
-                    row.update(streak_scores(lat, lon, np.where(inner, arr[k, :, 0], np.nan),
-                                             np.where(inner, arr[k, :, 1], np.nan), c["lat"], c["lon"]))
-                except Exception as e:  # noqa: BLE001  (texture scores must never cost the structure row)
-                    LOG.warning("tc_structure: streak scores failed for %s %s member %s: %s", path.name, ev.name, k, e)
+                # texture scores (streaks.py). Not for the input row: it is held as nearest-neighbour blocks of
+                # the coarse grid, and the block edges are what the scores would measure.
+                if fname != "input" and mesh is not False:
+                    try:
+                        if mesh is None:
+                            # one triangulation per file and storm: every centre lies within search_km of the first guess
+                            mesh = PointMesh(lat, lon, fg["lat"], fg["lon"], params.search_km + STREAK_REACH_KM)
+                        row.update(streak_scores(lat, lon, np.where(inner, arr[k, :, 0], np.nan),
+                                                 np.where(inner, arr[k, :, 1], np.nan), c["lat"], c["lon"], mesh=mesh))
+                    except Exception as e:  # noqa: BLE001  (texture scores must never cost the structure row)
+                        LOG.warning("tc_structure: streak scores failed for %s %s %s member %s: %s%s", path.name,
+                                    ev.name, fname, k, e, "" if mesh else "; no streak scores for this storm in this file")
+                        mesh = mesh or False
                 rows.append(row)
                 profiles.append((len(rows) - 1, vt))
     return rows, profiles, track
