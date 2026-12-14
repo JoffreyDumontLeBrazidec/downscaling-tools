@@ -53,6 +53,9 @@ def main():
     ap.add_argument("--num-steps", type=int, default=18)
     ap.add_argument("--sigma-max", type=float, default=800.0)
     ap.add_argument("--sigma-min", type=float, default=0.002)
+    ap.add_argument("--date", action="append", help="only these start dates (default: every cdin_*.npz)")
+    ap.add_argument("--leads", default="", help="only these leads, e.g. 24 (default: the 6 leads of the file)")
+    ap.add_argument("--max-jobs", type=int, default=0, help="at most this many (date, lead) files per rank (smoke)")
     a = ap.parse_args()
     from functools import partial
 
@@ -95,8 +98,17 @@ def main():
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     files = sorted(Path(a.inputs).glob("cdin_*.npz"))
+    if a.date:
+        files = [f for f in files if f.stem.split("_", 1)[1] in set(a.date)]
+    want = {int(x) for x in a.leads.split(",") if x}
     jobs = [(f, li) for f in files for li in range(6)]
-    for f, li in jobs[rank::world]:
+    if want:
+        jobs = [(f, li) for f, li in jobs if int(np.load(f)["leads"][li]) in want]
+    mine = jobs[rank::world]
+    if a.max_jobs:
+        mine = mine[:a.max_jobs]
+    print(f"rank {rank}: {len(mine)} of {len(jobs)} (date, lead) files", flush=True)
+    for f, li in mine:
         z = np.load(f)
         d, lead = str(z["date"]), int(z["leads"][li])
         name = out / f"cdout_{d}_step{lead:03d}.npz"

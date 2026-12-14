@@ -2,7 +2,8 @@
 """CorrDiff baseline, inference inputs (Atos CPU): per start date of an evaluation set (XSET-1 or S25), the 10 input
 members on CorrDiff's coarse box grid and the evaluation points, in one file to copy to Leonardo.
 
-Input: A/stores/in/<date>.zarr (6 leads, 70 variables, 10 eefo pf members, global O320) of the XSET kit. The O320
+Input: A/stores/in/<date>.zarr (6 leads, 70 variables, 10 eefo pf members, global O320) of the XSET kit, or an MI month
+store (same layout, leads 12..240 h; the 6 XSET leads 12..72 h are picked by value). The O320
 points inside the E2 box + 1.5 deg (the E2-v4 in_lres crop) are regridded to the 216 x 432 grid with the same rule as
 the training export (cd_export: inverse squared chord distance, 4 nearest), so the network sees the same kind of field.
 Evaluation points: lat / lon of the ENS9 row file of the date (all leads share them; checked).
@@ -41,7 +42,9 @@ def main():
             print("have", d, flush=True)
             continue
         g = zarr.open_group(str(A / "stores" / "in" / f"{d}.zarr"), mode="r")
-        assert list(g.attrs["leads"]) == list(LEADS)
+        store_leads = [int(L) for L in g.attrs["leads"]]
+        assert set(LEADS) <= set(store_leads), (store_leads, LEADS)   # XSET stores (6 leads) or MI month stores (12..240 h)
+        lidx = [store_leads.index(L) for L in LEADS]
         lat, lon = np.asarray(g["latitudes"][:], np.float64), G.wrap180(g["longitudes"][:])
         s, n, wb, e = G.BOX
         sel = np.flatnonzero((lat >= s - HALO) & (lat <= n + HALO) & (lon >= wb - HALO) & (lon <= e + HALO))
@@ -52,7 +55,7 @@ def main():
         idx, ww = w
         xc = np.empty((len(LEADS), 10, len(g.attrs["variables"]), G.NYC, G.NXC), np.float32)
         for li in range(len(LEADS)):
-            x = np.asarray(g["data"][li], np.float32)[..., sel]                   # (70, 10, n_sel)
+            x = np.asarray(g["data"][lidx[li]], np.float32)[..., sel]                   # (70, 10, n_sel)
             xc[li] = np.moveaxis((x[..., idx] * ww).sum(-1), 1, 0).reshape(10, -1, G.NYC, G.NXC)
         pts = []
         for L in LEADS:
