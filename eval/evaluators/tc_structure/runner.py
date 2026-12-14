@@ -83,12 +83,13 @@ from eval.shared.native_input import (
 )
 
 from .core import StructureParams, find_centre, gc_distance_km, measure_structure
+from .streaks import STREAK_COLS, streak_scores
 
 LOG = logging.getLogger(__name__)
 
 FIELDS = (("model", "y_pred"), ("truth", "y"), ("input", "x_interp"))
 SCORES = ("pmin_hpa", "displacement_km", "rmw_km", "vmax_tan_ms", "maxwind300_ms",
-          "r34_km", "r50_km", "zeta50_s", "zeta100_s", "zeta200_s", "asym_rmw")
+          "r34_km", "r50_km", "zeta50_s", "zeta100_s", "zeta200_s", "asym_rmw") + STREAK_COLS
 DEFAULT_BANDS = {
     "24": [24], "48": [48], "72": [72], "96": [96], "120": [120],
     "24-48": [24, 48], "96-120": [96, 120], "all": None,
@@ -98,7 +99,7 @@ CASE_COLS = ["arm", "event", "date", "lead", "field", "member", "storm_ok", "fou
              "fg_pmin_hpa", "displacement_km", "rmw_km", "vmax_tan_ms", "vmax_tan_bin_ms",
              "maxwind300_ms", "r34_km", "r34_censored", "r50_km", "r50_censored",
              "zeta50_s", "zeta100_s", "zeta200_s", "asym_rmw", "ring_points", "n_valid_bins",
-             "file"]
+             *STREAK_COLS, "file"]
 
 
 def _git_commit() -> str:
@@ -358,6 +359,11 @@ def measure_file(path: Path, ymd: int, step: int, events, params: StructureParam
                                            np.where(inner, arr[k, :, 1], np.nan),
                                            c["lat"], c["lon"], params)
                 row.update(found=1, **{kk: sc[kk] for kk in sc if kk in CASE_COLS})
+                try:
+                    row.update(streak_scores(lat, lon, np.where(inner, arr[k, :, 0], np.nan),
+                                             np.where(inner, arr[k, :, 1], np.nan), c["lat"], c["lon"]))
+                except Exception as e:  # noqa: BLE001  (texture scores must never cost the structure row)
+                    LOG.warning("tc_structure: streak scores failed for %s %s member %s: %s", path.name, ev.name, k, e)
                 rows.append(row)
                 profiles.append((len(rows) - 1, vt))
     return rows, profiles, track
