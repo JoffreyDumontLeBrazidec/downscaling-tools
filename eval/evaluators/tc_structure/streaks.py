@@ -23,9 +23,12 @@ For each field, over 60-400 km from the centre:
 and the relative azimuthal Fourier amplitude of S on rings at 150-400 km for wavenumbers 6-16 (``an6_16_out``).
 
 When the scores are missing (NaN), by design:
-  * less than ``min_cover`` (0.9) of the 60-400 km annulus has data (storm near the edge of a regional file or
-    in its box-edge strip): a partial annulus gives another number (half an annulus moved the band tilt from
-    8.2 to 5.6 deg on a synthetic storm), so it is not reported;
+  * less than ``min_cover`` (0.98) of the 60-400 km annulus has data (storm near the edge of a regional file or
+    in its box-edge strip): a partial annulus gives another number (on synthetic storms, half an annulus moved
+    the band tilt from 8.2 to 5.6 deg and a missing 30 deg wedge from 12.1 to 11.2 deg), so it is not reported.
+    Global files always hold the full annulus;
+  * ``an6_16_out`` needs every ring from 150 to 400 km complete: it is a mean over rings and the amplitude
+    grows with radius, so dropping rings changes it;
   * the native grid is coarser than ``max_spacing_km`` (20 km; e.g. O320): the texture is not resolved;
   * a field with no gradient at all gives NaN for *_arc and *_spiral_deg (not 0);
   * the runner leaves the INPUT row blank: it is held as nearest-neighbour blocks of the coarse grid (rule 41),
@@ -77,7 +80,7 @@ def _texture(F, m, gx, gy, rr, dx_km):
     return arc, sp
 
 
-def measure_grid(U, V, *, dx_km: float = 9.0, half_km: float = 500.0, min_cover: float = 0.9) -> dict:
+def measure_grid(U, V, *, dx_km: float = 9.0, half_km: float = 500.0, min_cover: float = 0.98) -> dict:
     """Measures on a local grid (U, V east/north m/s, NaN = no data), centre in the middle, northern-hemisphere
     orientation (mirror southern storms before calling). All NaN when less than ``min_cover`` of the 60-400 km
     annulus has data."""
@@ -106,13 +109,15 @@ def measure_grid(U, V, *, dx_km: float = 9.0, half_km: float = 500.0, min_cover:
     amps = []
     for r in np.arange(150.0, 401.0, 10.0):
         at = [(r * np.sin(th) + half_km) / dx_km, (r * np.cos(th) + half_km) / dx_km]
-        # a ring is used only if every grid point it is interpolated from has data (weight exactly 1)
+        # a ring counts only if every grid point it is interpolated from has data (weight exactly 1), and the
+        # score needs every ring: the amplitude grows with radius, so a mean over the rings left is another number
         if map_coordinates(w, at, order=1).min() < 1.0 - 1e-9:
-            continue
+            return out
         c = np.fft.rfft(map_coordinates(Sz, at, order=1)) / th.size
-        if abs(c[0]) > 1e-6:
-            amps.append(2 * np.sum(np.abs(c[6:17])) / abs(c[0]))
-    out["an6_16_out"] = float(np.mean(amps)) if amps else np.nan
+        if not abs(c[0]) > 1e-6:
+            return out
+        amps.append(2 * np.sum(np.abs(c[6:17])) / abs(c[0]))
+    out["an6_16_out"] = float(np.mean(amps))
     return out
 
 
@@ -123,7 +128,7 @@ class PointMesh:
 
     def __init__(self, lat, lon, lat0: float, lon0: float, reach_km: float):
         from scipy.spatial import Delaunay
-        self.lat0, self.lon0 = float(lat0), float(lon0)
+        self.lat0, self.lon0, self.reach_km = float(lat0), float(lon0), float(reach_km)
         self.kx = KM_PER_DEG * math.cos(math.radians(self.lat0))
         x = ((np.asarray(lon, dtype=np.float64) - self.lon0 + 180.0) % 360.0 - 180.0) * self.kx
         y = (np.asarray(lat, dtype=np.float64) - self.lat0) * KM_PER_DEG
@@ -138,13 +143,19 @@ class PointMesh:
 
     def local_uv(self, u, v, clat: float, clon: float, gx, gy):
         """u, v (all native points) on the local grid (gx east, gy north in the mirrored frame, km) centred at
-        (clat, clon). A linear map takes the local frame to the frame of the mesh, and linear interpolation in a
-        triangle does not change under a linear map, so the centre need not be the point the mesh was built on."""
+        (clat, clon), or None when that grid reaches beyond the mesh. A linear map takes the local frame to the
+        frame of the mesh, and linear interpolation in a triangle does not change under a linear map, so the
+        centre need not be the point the mesh was built on. The triangles themselves are the same on the reduced
+        Gaussian grids (measured: shared and own mesh agree to 1e-12 on O1280, centre 235 km away, up to 78 deg
+        of latitude); on a regular lat-lon grid the cells are co-circular quads, their split can differ, and the
+        scores then move a little (tilt up to 0.2 deg on a 0.08 deg grid)."""
         from scipy.interpolate import LinearNDInterpolator
         sgn = 1.0 if clat >= 0 else -1.0
         dlon0 = (clon - self.lon0 + 180.0) % 360.0 - 180.0
         qx = (dlon0 + gx / (KM_PER_DEG * math.cos(math.radians(clat)))) * self.kx
         qy = (clat + sgn * gy / KM_PER_DEG - self.lat0) * KM_PER_DEG
+        if max(float(np.abs(qx).max()), float(np.abs(qy).max())) > self.reach_km:
+            return None
         # southern hemisphere: mirrored frame, so v changes sign (only the speed is used downstream)
         vals = np.c_[np.asarray(u, dtype=np.float64)[self.index], sgn * np.asarray(v, dtype=np.float64)[self.index]]
         G = LinearNDInterpolator(self.tri, vals)(qx, qy)
@@ -152,15 +163,18 @@ class PointMesh:
 
 
 def streak_scores(lat, lon, u, v, clat, clon, *, dx_km: float = 9.0, half_km: float = 500.0,
-                  mesh: PointMesh | None = None, max_spacing_km: float = 20.0, min_cover: float = 0.9) -> dict:
+                  mesh: PointMesh | None = None, max_spacing_km: float = 20.0, min_cover: float = 0.98) -> dict:
     """Measures about a given centre from native points (lat, lon deg; u, v m/s, NaN allowed).
 
-    ``mesh``: a PointMesh of the same lat, lon that covers +-1.1 ``half_km`` around the centre (the runner builds
-    one per file and storm, around the first guess). Without it the mesh is built here, around the centre."""
+    ``mesh``: a PointMesh of the same lat, lon that covers the local grid around the centre (the runner builds
+    one per file and storm, around the first guess); all NaN when it does not. Without it the mesh is built
+    here, around the centre."""
     if mesh is None:
         mesh = PointMesh(lat, lon, clat, clon, 1.1 * half_km)
     if mesh.tri is None or not mesh.spacing_km <= max_spacing_km:
         return _nan_scores()
     gx, gy, _ = _grid(half_km, dx_km)
-    U, V = mesh.local_uv(u, v, clat, clon, gx, gy)
-    return measure_grid(U, V, dx_km=dx_km, half_km=half_km, min_cover=min_cover)
+    uv = mesh.local_uv(u, v, clat, clon, gx, gy)
+    if uv is None:
+        return _nan_scores()
+    return measure_grid(uv[0], uv[1], dx_km=dx_km, half_km=half_km, min_cover=min_cover)
