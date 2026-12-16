@@ -807,7 +807,8 @@ def _score_all(preds, workers) -> dict:
     except Exception as exc:  # noqa: BLE001
         # a part starts without the state of the dates before it (e.g. the guessed input height column), so it can
         # fail where the serial loop would not: the serial loop decides, and raises the real error if there is one
-        LOG.warning("obs_points: a scoring process failed (%s: %s); scoring again serially", type(exc).__name__, exc)
+        LOG.warning("obs_points: a scoring process failed (%s: %s); scoring again serially", type(exc).__name__, exc,
+                    exc_info=True)
         return _score_chunk(preds)
     merged = _merge_chunks(parts)
     if merged is None:

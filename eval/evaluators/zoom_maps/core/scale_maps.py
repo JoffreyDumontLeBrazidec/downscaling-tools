@@ -110,6 +110,9 @@ def _select_member(da, member: int) -> np.ndarray:
     if "ensemble_member" in d.dims:
         labels = [int(v) for v in np.asarray(d["ensemble_member"].values).reshape(-1)]
         d = d.sel(ensemble_member=member) if member in labels else d.isel(ensemble_member=0)
+    from eval.evaluators.zoom_maps.core.plot_member_wind_maps import pick_input_member
+
+    d = pick_input_member(d, member)
     arr = np.asarray(d.values, dtype=np.float64)
     if d.dims and d.dims[0] == "weather_state" and arr.ndim == 2:
         arr = arr.T
@@ -138,7 +141,7 @@ def read_member(pred_file: Path, member: int, *, model_only: bool = False) -> di
         if "x_interp" in ds:
             out["input"] = _select_member(ds["x_interp"], member)
             out["input_note"] = "input = x_interp (o320 on the o1280 points)"
-        elif "x_interp_members" in ds and "lat_lres" not in ds:
+        elif "x_interp_members" in ds and not ("x" in ds and "lat_lres" in ds and "lon_lres" in ds):
             out["input"] = _select_member(ds["x_interp_members"], member)
             out["input_note"] = "input = x_interp_members (the member's input on the output points)"
         else:

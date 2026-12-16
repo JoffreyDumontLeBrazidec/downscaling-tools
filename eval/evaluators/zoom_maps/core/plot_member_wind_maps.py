@@ -629,7 +629,7 @@ def _gouraud_mesh(ax, tri, data, *, cmap, vmin: float, vmax: float):
     values = np.asarray(data)
     if values.shape != tri.x.shape:
         raise ValueError(f"gouraud mesh needs one value per point: {values.shape} values, {tri.x.shape} points")
-    mesh = TriMesh(tri, array=values, cmap=cmap, rasterized=True)
+    mesh = TriMesh(tri, alpha=1.0, array=values, cmap=cmap, rasterized=True)   # alpha 1.0 as tripcolor passes it
     mesh.set_clim(vmin, vmax)
     mesh.autoscale_None()
     ax.grid(False)
@@ -682,15 +682,28 @@ def input_source(ds, warn: bool = True):
     return None
 
 
+def pick_input_member(d, member: int):
+    """One slice of an ``input_member`` axis (an interpolated input kept per input member), else ``d`` unchanged.
+
+    With a coordinate, the slice labelled ``member``. Without one, the axis is positional and the files this
+    repository writes number their members from 1, so member m is position m - 1. A size-1 axis, or a member
+    outside the axis, gives the first slice.
+    """
+    if "input_member" not in d.dims:
+        return d
+    n = d.sizes["input_member"]
+    if "input_member" in d.coords:
+        labels = [int(v) for v in np.asarray(d["input_member"].values).reshape(-1)]
+        return d.isel(input_member=labels.index(member) if member in labels else 0)
+    return d.isel(input_member=member - 1 if 1 <= member <= n else 0)
+
+
 def _member_slice(da, member: int) -> np.ndarray:
     """Select one member as (grid_point, weather_state), matching the spectra proxy convention."""
     d = da.isel(sample=0) if "sample" in da.dims else da
     if "ensemble_member" in d.dims:
         d = d.sel(ensemble_member=member)
-    if "input_member" in d.dims:   # an interpolated input kept per input member: this member's, else the first
-        labels = [int(v) for v in np.asarray(d["input_member"].values).reshape(-1)] if "input_member" in d.coords \
-            else list(range(d.sizes["input_member"]))
-        d = d.isel(input_member=labels.index(member) if member in labels else 0)
+    d = pick_input_member(d, member)
     arr = np.asarray(d.values, dtype=np.float64)
     if d.dims and d.dims[0] == "weather_state" and arr.ndim == 2:
         arr = arr.T

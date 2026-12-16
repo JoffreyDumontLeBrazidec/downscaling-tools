@@ -293,3 +293,17 @@ def test_gouraud_mesh_draws_the_same_pixels_as_tripcolor():
         shots.append(np.asarray(fig.canvas.buffer_rgba()).copy())
         plt.close(fig)
     assert np.array_equal(*shots)
+
+
+def test_pick_input_member_by_label_else_by_position():
+    import numpy as np
+    import xarray as xr
+
+    from eval.evaluators.zoom_maps.core.plot_member_wind_maps import pick_input_member
+
+    plain = xr.DataArray(np.arange(4.0)[:, None] * np.ones((4, 3)), dims=("input_member", "grid_point_hres"))
+    assert [float(pick_input_member(plain, m)[0]) for m in (1, 2, 4, 9)] == [0.0, 1.0, 3.0, 0.0]
+    labelled = plain.assign_coords(input_member=[0, 1, 2, 3])
+    assert [float(pick_input_member(labelled, m)[0]) for m in (0, 3, 7)] == [0.0, 3.0, 0.0]
+    other = xr.DataArray(np.ones((2, 3)), dims=("ensemble_member", "grid_point_hres"))
+    assert pick_input_member(other, 1) is other
