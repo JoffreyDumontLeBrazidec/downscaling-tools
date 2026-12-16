@@ -687,6 +687,10 @@ def _member_slice(da, member: int) -> np.ndarray:
     d = da.isel(sample=0) if "sample" in da.dims else da
     if "ensemble_member" in d.dims:
         d = d.sel(ensemble_member=member)
+    if "input_member" in d.dims:   # an interpolated input kept per input member: this member's, else the first
+        labels = [int(v) for v in np.asarray(d["input_member"].values).reshape(-1)] if "input_member" in d.coords \
+            else list(range(d.sizes["input_member"]))
+        d = d.isel(input_member=labels.index(member) if member in labels else 0)
     arr = np.asarray(d.values, dtype=np.float64)
     if d.dims and d.dims[0] == "weather_state" and arr.ndim == 2:
         arr = arr.T

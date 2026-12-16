@@ -623,8 +623,8 @@ def _score_chunk(preds) -> dict:
             # edge_deg=0: the station set (incl. the box-edge strip drop) is decided by the output-grid matcher
             # alone; the input matcher only gives each kept station its nearest native point (same stations)
             input_matcher = StationMatcher(g["lat"], g["lon"], 0.0)
-            grids["input"].add(_grid_digest(input_matcher))
             input_matcher.max_km = input_max_km(g["lat"], g["lon"], cfg)
+            grids["input"].add(f"{_grid_digest(input_matcher)}|{input_matcher.max_km!r}")
             if not cfg["input_height_column"]:
                 guess = input_height_column(g["lat"], g["lon"])
                 if guess != input_h:
@@ -733,7 +733,7 @@ def _merge_chunks(parts: list[dict]) -> dict | None:
     for i, q in enumerate(parts):
         log = q["log"][1:] if (i > 0 and q["height_notes"] == 1) else q["log"]   # the serial loop notes it once
         for line in log:
-            if line == NO_TRUTH_NOTE and NO_TRUTH_NOTE in out["log"]:
+            if line == NO_TRUTH_NOTE and any("no truth" in x for x in out["log"]):   # the serial loop's own test
                 continue
             out["log"].append(line)
         for k in ("rows", "ranks", "files", "window"):
@@ -804,6 +804,11 @@ def _score_all(preds, workers) -> dict:
     except BrokenProcessPool as exc:
         raise RuntimeError(f"obs_points: a scoring process died (most often out of memory: {n} processes each hold "
                            "one file's fields); ask for more memory or lower `workers`") from exc
+    except Exception as exc:  # noqa: BLE001
+        # a part starts without the state of the dates before it (e.g. the guessed input height column), so it can
+        # fail where the serial loop would not: the serial loop decides, and raises the real error if there is one
+        LOG.warning("obs_points: a scoring process failed (%s: %s); scoring again serially", type(exc).__name__, exc)
+        return _score_chunk(preds)
     merged = _merge_chunks(parts)
     if merged is None:
         LOG.warning("obs_points: the files do not share one input grid or height column, so the parts cannot be "

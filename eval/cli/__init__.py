@@ -119,6 +119,7 @@ def main(argv: list[str] | None = None) -> None:
     command: Command = args._command
     from eval.shared import timing
 
+    timing.reset()   # a second main() in one interpreter reports its own stages only
     try:
         with timing.stage(f"total: {words[0] if words else ''}"):
             if command.needs_lane:

@@ -67,17 +67,23 @@ def stage(name: str):
         ok = True
     finally:
         _DEPTH = depth
-        _add(name, time.perf_counter() - t0, depth, ok)
+        try:
+            _add(name, time.perf_counter() - t0, depth, ok)
+        except Exception:  # noqa: BLE001 - the record must never replace the block's own outcome
+            pass
 
 
 def lap(name: str | None) -> None:
     """Close the lap in progress and open ``name`` (``None`` only closes)."""
-    if _OPEN_LAP:
-        prev, t0 = _OPEN_LAP
+    try:
+        if _OPEN_LAP:
+            prev, t0 = _OPEN_LAP
+            _OPEN_LAP.clear()
+            _add(prev, time.perf_counter() - t0, _DEPTH)
+        if name is not None:
+            _OPEN_LAP.extend([name, time.perf_counter()])
+    except Exception:  # noqa: BLE001
         _OPEN_LAP.clear()
-        _add(prev, time.perf_counter() - t0, _DEPTH)
-    if name is not None:
-        _OPEN_LAP.extend([name, time.perf_counter()])
 
 
 def records() -> list[dict]:
@@ -140,4 +146,7 @@ def finish(command: str, argv: list[str]) -> None:
             with path.open("a") as fh:
                 fh.write(json.dumps(line) + "\n")
     except Exception as exc:  # noqa: BLE001 - the record must never fail a run
-        LOG.warning("timings not written: %s", exc)
+        try:
+            LOG.warning("timings not written: %s", exc)
+        except Exception:  # noqa: BLE001
+            pass
