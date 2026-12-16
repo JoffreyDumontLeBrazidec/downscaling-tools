@@ -249,3 +249,61 @@ def test_smooth_refine_never_leaves_native_range():
     v = rng.uniform(0, 30, x.size)
     (_, _, v2), = smooth_refine(Triangulation(x, y), [v])
     assert np.nanmin(v2) >= v.min() - 1e-9 and np.nanmax(v2) <= v.max() + 1e-9
+
+
+def test_input_source_falls_back_to_x_interp():
+    """A file without the native input draws its input panel from x_interp, and says so; with neither, no panel."""
+    import numpy as np
+    import xarray as xr
+
+    from eval.evaluators.zoom_maps.core.plot_member_wind_maps import input_source
+
+    hres = {"lat_hres": ("grid_point_hres", np.arange(4.0)), "lon_hres": ("grid_point_hres", np.arange(4.0))}
+    lres = {"lat_lres": ("grid_point_lres", np.arange(2.0)), "lon_lres": ("grid_point_lres", np.arange(2.0))}
+    native = xr.Dataset({**hres, **lres, "x": (("grid_point_lres",), np.zeros(2))})
+    interp = xr.Dataset({**hres, "x_interp": (("grid_point_hres",), np.zeros(4))})
+    name, lat, _, note = input_source(native)
+    assert (name, lat.size, note) == ("x", 2, "")
+    name, lat, _, note = input_source(interp)
+    assert (name, lat.size) == ("x_interp", 4) and "interpolated" in note
+    assert input_source(xr.Dataset(hres)) is None
+
+
+def test_gouraud_mesh_draws_the_same_pixels_as_tripcolor():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from matplotlib.tri import Triangulation
+
+    from eval.evaluators.zoom_maps.core.plot_member_wind_maps import _gouraud_mesh
+
+    rng = np.random.default_rng(0)
+    x, y = rng.uniform(0, 10, 3000), rng.uniform(0, 5, 3000)
+    tri, v = Triangulation(x, y), np.sin(x) + y
+    shots = []
+    for ours in (False, True):
+        fig, ax = plt.subplots(figsize=(4, 3), dpi=100)
+        if ours:
+            _gouraud_mesh(ax, tri, v, cmap="viridis", vmin=0.0, vmax=5.0)
+        else:
+            ax.tripcolor(tri, v, shading="gouraud", cmap="viridis", vmin=0.0, vmax=5.0, rasterized=True)
+        fig.canvas.draw()
+        shots.append(np.asarray(fig.canvas.buffer_rgba()).copy())
+        plt.close(fig)
+    assert np.array_equal(*shots)
+
+
+def test_pick_input_member_by_label_else_by_position():
+    import numpy as np
+    import xarray as xr
+
+    from eval.evaluators.zoom_maps.core.plot_member_wind_maps import pick_input_member
+
+    plain = xr.DataArray(np.arange(4.0)[:, None] * np.ones((4, 3)), dims=("input_member", "grid_point_hres"))
+    assert [float(pick_input_member(plain, m)[0]) for m in (1, 2, 4, 9)] == [0.0, 1.0, 3.0, 0.0]
+    labelled = plain.assign_coords(input_member=[0, 1, 2, 3])
+    assert [float(pick_input_member(labelled, m)[0]) for m in (0, 3, 7)] == [0.0, 3.0, 0.0]
+    other = xr.DataArray(np.ones((2, 3)), dims=("ensemble_member", "grid_point_hres"))
+    assert pick_input_member(other, 1) is other

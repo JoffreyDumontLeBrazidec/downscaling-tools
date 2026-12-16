@@ -245,7 +245,10 @@ def _run_evaluators(
     failures: list[str] = []
     edge = {"artefact": False} if plot_only else _edge_artefact_gate(predictions_dir, output_dir)
 
+    from eval.shared import timing
+
     for name in evaluators:
+        timing.lap(f"evaluator: {name}")
         if evaluator_registry.is_retired(name):
             LOG.warning("Skipping retired evaluator. %s", evaluator_registry.retired_message(name))
             continue
@@ -408,6 +411,7 @@ def _run_evaluators(
         evaluators_run.append(name)
         _write_evaluator_status(output_dir, name, "ran")
         LOG.info("Evaluator '%s' completed. Output: %s", name, results_dir)
+    timing.lap(None)
 
     # C4: an evaluator that the lane DECLARES but that produced no output (was
     # skipped for a missing requirement, an empty default group entry, etc.)

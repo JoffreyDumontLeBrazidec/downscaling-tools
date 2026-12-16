@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from collections import defaultdict
 from pathlib import Path
 
@@ -575,49 +576,35 @@ def resolve_config(eval_config: dict) -> dict:
     }
 
 
-def run(predictions_dir, lane_config: dict, eval_config: dict, *, output_dir=None, overwrite: bool = False,
-        checkpoint=None, run_label: str = "", **kwargs) -> Path:
-    import pandas as pd
+def _grid_digest(matcher) -> str:
+    """Exact identity of the grid a matcher was built on (``same_grid`` is only approximate)."""
+    import hashlib
 
-    predictions_dir = Path(predictions_dir).expanduser().resolve()
-    output_dir = Path(output_dir) if output_dir else predictions_dir / "evaluators" / "obs_points"
-    if output_dir.exists() and any(output_dir.iterdir()) and not overwrite:
-        raise FileExistsError(f"obs_points output exists: {output_dir}")
-    output_dir.mkdir(parents=True, exist_ok=True)
-    cfg = resolve_config(eval_config)
-    cache_dir = resolve_cache(eval_config.get("cache"))
-    if cfg["tp_obs_var"] != "tp":
-        cfg["seeps"] = False
-    load_vars = [cfg["tp_obs_var"] if v == "tp" else v for v in cfg["vars"]] + (["tp24"] if cfg["seeps"] else [])
-    obs, hres, cache_meta = load_cache(cache_dir, load_vars)
-    if cfg["tp_obs_var"] != "tp" and "tp" in cfg["vars"]:
-        lo_tp, hi_tp = limits_of("tp")
-        if cfg["tp_obs_var"] in obs:
-            o_tp = obs.pop(cfg["tp_obs_var"])
-            obs["tp"] = o_tp[(o_tp.obs >= lo_tp) & (o_tp.obs <= hi_tp)]
-        if cfg["tp_obs_var"] in hres:
-            hres["tp"] = hres.pop(cfg["tp_obs_var"])
-        LOG.info("obs_points: model tp scored against the cache series %s", cfg["tp_obs_var"])
-    seeps_clim = load_seeps_clim(cache_dir) if cfg["seeps"] and "tp24" in obs and "tp" in cfg["vars"] else None
-    if cfg["seeps"] and seeps_clim is None:
-        LOG.info("obs_points: no 24 h tp or SEEPS climatology in the cache; SEEPS skipped")
-    require_column(obs, cfg["model_height_column"], "model_height_column", cache_dir)
-    if cfg["input_height_column"]:
-        require_column(obs, cfg["input_height_column"], "input_height_column", cache_dir)
-    missing_vars = [v for v in cfg["vars"] if v not in obs]
-    if missing_vars:
-        LOG.warning("obs_points: no observations in %s for %s", cache_dir, missing_vars)
-    preds = [p for p in find_predictions(predictions_dir)
-             if (not cfg["dates"] or p.date in cfg["dates"]) and (not cfg["steps"] or p.step in cfg["steps"])]
-    if not preds:
-        raise FileNotFoundError(f"No prediction files to read in {predictions_dir}")
+    h = hashlib.sha1(np.ascontiguousarray(matcher.lat, dtype=np.float64).tobytes())
+    h.update(np.ascontiguousarray(matcher.lon, dtype=np.float64).tobytes())
+    return h.hexdigest()
 
+
+_CTX: dict = {}   # what the scoring of a chunk reads (cfg, obs, hres, seeps_clim); set by run() before any fork
+
+
+def _score_chunk(preds) -> dict:
+    """Score the files ``preds`` in order and return every accumulator of the loop (rows, ranks, log, ...).
+
+    This is the file loop of ``run``. One call with every file is the serial run. With ``workers`` > 1, ``run``
+    calls it once per start date in forked processes and merges the parts in date order (``_merge_chunks``);
+    the state that crosses files (the 12 h tp of the lead before, for the 24 h SEEPS windows) never crosses a
+    start date, so the parts are independent.
+    """
+    cfg, obs, hres, seeps_clim = (_CTX[k] for k in ("cfg", "obs", "hres", "seeps_clim"))
     rows, ranks, log, files, window, hres_pool = [], [], [], [], [], {}
     members = set()
     stations = defaultdict(list)
     matcher = input_matcher = None
+    grids = {"output": set(), "input": set()}   # digest of every grid a station matcher was built on
     input_h, input_sources = cfg["input_height_column"], set()
     input_h_how = "config (input_height_column)" if input_h else None
+    height_notes = 0   # times the input height column was guessed or changed inside this chunk
     degenerate = defaultdict(list)  # var -> files whose input channel carries no data
     constructions, kinds_seen = set(), {}
     prev = {}  # tp of the previous lead of the same date, for the 24 h windows of SEEPS
@@ -631,26 +618,30 @@ def run(predictions_dir, lane_config: dict, eval_config: dict, *, output_dir=Non
             if not cfg["input_height_column"] and input_h_how is None:
                 input_h, input_h_how = "h_o320", "assumed (no native x and no input_height_column)"
                 note_height_guess(log, input_h, input_h_how, obs)
+                height_notes += 1
         elif input_matcher is None or not input_matcher.same_grid(g["lat"], g["lon"]):
             # edge_deg=0: the station set (incl. the box-edge strip drop) is decided by the output-grid matcher
             # alone; the input matcher only gives each kept station its nearest native point (same stations)
             input_matcher = StationMatcher(g["lat"], g["lon"], 0.0)
             input_matcher.max_km = input_max_km(g["lat"], g["lon"], cfg)
+            grids["input"].add(f"{_grid_digest(input_matcher)}|{input_matcher.max_km!r}")
             if not cfg["input_height_column"]:
                 guess = input_height_column(g["lat"], g["lon"])
                 if guess != input_h:
                     input_h, input_h_how = guess, "guessed from the native grid spacing"
                     note_height_guess(log, input_h, input_h_how, obs)
+                    height_notes += 1
         kinds = row_kinds(prov)
         if prov.get("truth_absent"):
             kinds.pop("truth", None)
             if not any("no truth" in x for x in log):
-                log.append("NOTE the files carry no truth (no y): model and input rows only")
+                log.append(NO_TRUTH_NOTE)
         constructions.add(prov["model"])
         for row, kind in kinds.items():
             kinds_seen.setdefault(row, set()).add(kind)
         if matcher is None or not matcher.same_grid(lat, lon):
             matcher = StationMatcher(lat, lon, cfg["box_edge_deg"])
+            grids["output"].add(_grid_digest(matcher))
         for v in list(fields):
             if degenerate_input(fields[v]["input"]):
                 degenerate[v].append(p.path.name)
@@ -689,6 +680,192 @@ def run(predictions_dir, lane_config: dict, eval_config: dict, *, output_dir=Non
             log.append(f"WARN {p.path.name}: no channel for {absent}")
         files.append(str(p.path))
         LOG.info("obs_points: scored %s +%03d h", p.date, p.step)
+    return dict(rows=rows, ranks=ranks, log=log, files=files, window=window, hres_pool=hres_pool, members=members,
+                stations=dict(stations), input_sources=input_sources, degenerate=dict(degenerate),
+                constructions=constructions, kinds_seen=kinds_seen, input_h=input_h, input_h_how=input_h_how,
+                grids=grids, height_notes=height_notes, height_note_first=bool(log) and "height correction uses" in log[0])
+
+
+NO_TRUTH_NOTE = "NOTE the files carry no truth (no y): model and input rows only"
+
+
+def _date_chunks(preds) -> list | None:
+    """Files grouped by start date, in order; None when the files of one date are not next to each other."""
+    chunks, seen = [], set()
+    for p in preds:
+        if chunks and chunks[-1][0].date == p.date:
+            chunks[-1].append(p)
+        elif p.date in seen:
+            return None
+        else:
+            seen.add(p.date)
+            chunks.append([p])
+    return chunks
+
+
+def _merge_chunks(parts: list[dict]) -> dict | None:
+    """The parts of ``_score_chunk`` joined in order, equal to one serial call; None when equality is not certain.
+
+    Two things in the serial loop depend on the files before: the note that the files carry no truth is written
+    once, and the guessed input height column (with its note) is carried from file to file. The first is
+    reproduced by keeping the note's first occurrence. The second is reproduced only in the plain case, where
+    every part ends on the same column and wrote its note, if any, as its first log line; any other case
+    (mixed grids in one folder) returns None and ``run`` scores serially. A third is the station matcher, kept
+    from file to file while the grids are close: parts are joined only when their grids are bit-identical.
+    """
+    first = parts[0]
+    if any((q["input_h"], q["input_h_how"]) != (first["input_h"], first["input_h_how"]) for q in parts):
+        return None
+    if any(q["height_notes"] > 1 or (q["height_notes"] == 1 and not q["height_note_first"]) for q in parts):
+        return None
+    if len({q["height_notes"] for q in parts}) > 1:
+        return None
+    # the serial loop keeps a station matcher while the next grid is CLOSE to its own (same_grid, np.allclose), so
+    # a part that built its matcher on a slightly different grid could match other points: join only when every
+    # matcher of every part was built on bit-identical coordinates
+    if len(set().union(*(q["grids"]["output"] for q in parts))) > 1:
+        return None
+    if len(set().union(*(q["grids"]["input"] for q in parts))) > 1:
+        return None
+    out = dict(rows=[], ranks=[], log=[], files=[], window=[], hres_pool={}, members=set(), stations=defaultdict(list),
+               input_sources=set(), degenerate=defaultdict(list), constructions=set(), kinds_seen={},
+               input_h=first["input_h"], input_h_how=first["input_h_how"])
+    for i, q in enumerate(parts):
+        log = q["log"][1:] if (i > 0 and q["height_notes"] == 1) else q["log"]   # the serial loop notes it once
+        for line in log:
+            if line == NO_TRUTH_NOTE and any("no truth" in x for x in out["log"]):   # the serial loop's own test
+                continue
+            out["log"].append(line)
+        for k in ("rows", "ranks", "files", "window"):
+            out[k] += q[k]
+        for k in ("members", "input_sources", "constructions"):
+            out[k] |= q[k]
+        for k in ("stations", "degenerate"):
+            for name, values in q[k].items():
+                out[k][name] += values
+        for v, pairs in q["hres_pool"].items():
+            out["hres_pool"].setdefault(v, []).extend(pairs)
+        for row, kinds in q["kinds_seen"].items():
+            out["kinds_seen"].setdefault(row, set()).update(kinds)
+    return out
+
+
+def parse_workers(value) -> int | str:
+    """'auto' or a whole number >= 1; anything else is a ValueError that names the accepted forms."""
+    text = str(value).strip().lower()
+    if text == "auto":
+        return "auto"
+    try:
+        n = int(text)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise ValueError(f"workers takes a whole number >= 1 or 'auto', not {value!r}")
+    return n
+
+
+def resolve_workers(value, n_chunks: int) -> int:
+    """Processes for the scoring: ``value`` (an int, or 'auto' = the CPUs of the Slurm task), at most one per
+    start date. Default 1: each process holds one file's fields in memory, so more processes need more memory.
+    A bad ``$EVAL_OBS_WORKERS`` warns and counts as 1; a bad explicit value is an error."""
+    if value in (None, "", 0, "0"):
+        try:
+            value = parse_workers(os.environ.get("EVAL_OBS_WORKERS") or 1)
+        except ValueError as exc:
+            LOG.warning("obs_points: EVAL_OBS_WORKERS ignored (%s); scoring in 1 process", exc)
+            value = 1
+    else:
+        value = parse_workers(value)
+    if value == "auto":
+        affinity = getattr(os, "sched_getaffinity", None)
+        value = int(os.environ.get("SLURM_CPUS_PER_TASK") or (len(affinity(0)) if affinity else os.cpu_count() or 1))
+    return max(1, min(int(value), n_chunks))
+
+
+def _score_all(preds, workers) -> dict:
+    """Every file scored: serially, or one start date per forked process with the parts merged in date order."""
+    chunks = _date_chunks(preds)
+    n = resolve_workers(workers, len(chunks) if chunks else 1)
+    cpus = int(os.environ.get("SLURM_CPUS_PER_TASK") or 1)
+    if n == 1:
+        if chunks and len(chunks) > 1 and cpus > 1:
+            LOG.info("obs_points: scoring %d start dates on 1 of %d CPUs; `workers` (obs score --workers N, or "
+                     "EVAL_OBS_WORKERS=N|auto) scores N dates at a time with the same tables", len(chunks), cpus)
+        return _score_chunk(preds)
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+
+    LOG.info("obs_points: scoring %d start dates in %d processes", len(chunks), n)
+    from concurrent.futures.process import BrokenProcessPool
+
+    try:
+        with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("fork")) as pool:
+            parts = list(pool.map(_score_chunk, chunks))
+    except BrokenProcessPool as exc:
+        raise RuntimeError(f"obs_points: a scoring process died (most often out of memory: {n} processes each hold "
+                           "one file's fields); ask for more memory or lower `workers`") from exc
+    except Exception as exc:  # noqa: BLE001
+        # a part starts without the state of the dates before it (e.g. the guessed input height column), so it can
+        # fail where the serial loop would not: the serial loop decides, and raises the real error if there is one
+        LOG.warning("obs_points: a scoring process failed (%s: %s); scoring again serially", type(exc).__name__, exc,
+                    exc_info=True)
+        return _score_chunk(preds)
+    merged = _merge_chunks(parts)
+    if merged is None:
+        LOG.warning("obs_points: the files do not share one input grid or height column, so the parts cannot be "
+                    "joined with certainty; scoring again serially")
+        return _score_chunk(preds)
+    return merged
+
+
+def run(predictions_dir, lane_config: dict, eval_config: dict, *, output_dir=None, overwrite: bool = False,
+        checkpoint=None, run_label: str = "", **kwargs) -> Path:
+    import pandas as pd
+
+    predictions_dir = Path(predictions_dir).expanduser().resolve()
+    output_dir = Path(output_dir) if output_dir else predictions_dir / "evaluators" / "obs_points"
+    if output_dir.exists() and any(output_dir.iterdir()) and not overwrite:
+        raise FileExistsError(f"obs_points output exists: {output_dir}")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    cfg = resolve_config(eval_config)
+    cache_dir = resolve_cache(eval_config.get("cache"))
+    if cfg["tp_obs_var"] != "tp":
+        cfg["seeps"] = False
+    load_vars = [cfg["tp_obs_var"] if v == "tp" else v for v in cfg["vars"]] + (["tp24"] if cfg["seeps"] else [])
+    obs, hres, cache_meta = load_cache(cache_dir, load_vars)
+    if cfg["tp_obs_var"] != "tp" and "tp" in cfg["vars"]:
+        lo_tp, hi_tp = limits_of("tp")
+        if cfg["tp_obs_var"] in obs:
+            o_tp = obs.pop(cfg["tp_obs_var"])
+            obs["tp"] = o_tp[(o_tp.obs >= lo_tp) & (o_tp.obs <= hi_tp)]
+        if cfg["tp_obs_var"] in hres:
+            hres["tp"] = hres.pop(cfg["tp_obs_var"])
+        LOG.info("obs_points: model tp scored against the cache series %s", cfg["tp_obs_var"])
+    seeps_clim = load_seeps_clim(cache_dir) if cfg["seeps"] and "tp24" in obs and "tp" in cfg["vars"] else None
+    if cfg["seeps"] and seeps_clim is None:
+        LOG.info("obs_points: no 24 h tp or SEEPS climatology in the cache; SEEPS skipped")
+    require_column(obs, cfg["model_height_column"], "model_height_column", cache_dir)
+    if cfg["input_height_column"]:
+        require_column(obs, cfg["input_height_column"], "input_height_column", cache_dir)
+    missing_vars = [v for v in cfg["vars"] if v not in obs]
+    if missing_vars:
+        LOG.warning("obs_points: no observations in %s for %s", cache_dir, missing_vars)
+    preds = [p for p in find_predictions(predictions_dir)
+             if (not cfg["dates"] or p.date in cfg["dates"]) and (not cfg["steps"] or p.step in cfg["steps"])]
+    if not preds:
+        raise FileNotFoundError(f"No prediction files to read in {predictions_dir}")
+
+    _CTX.update(cfg=cfg, obs=obs, hres=hres, seeps_clim=seeps_clim)
+    try:
+        got = _score_all(preds, kwargs.get("workers") or eval_config.get("workers"))
+    finally:
+        _CTX.clear()
+    rows, ranks, log, files, window, hres_pool = (got[k] for k in ("rows", "ranks", "log", "files", "window",
+                                                                    "hres_pool"))
+    members, stations, input_sources, degenerate = (got[k] for k in ("members", "stations", "input_sources",
+                                                                      "degenerate"))
+    constructions, kinds_seen, input_h, input_h_how = (got[k] for k in ("constructions", "kinds_seen", "input_h",
+                                                                         "input_h_how"))
     if not rows:
         raise RuntimeError("obs_points: no station sample reached min_stations; nothing scored")
     for v, names in sorted(degenerate.items()):

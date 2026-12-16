@@ -59,7 +59,7 @@ Three needs that agents used to meet with hand-written scripts have commands (8 
 | `manual_inference_legacy_ds/` | A frozen copy of the same package for the older single-dataset ("ds") checkpoints; it is installed under the name `manual_inference` where those checkpoints run, so do not restructure it |
 | `interp/` | Interpretability tools, run as `python -m interp <tool>` |
 | `health/` | Network-health audit of a checkpoint (dead heads and units, gradient-dead units, scale ladders, stream budget, information flow), run as `python -m health audit <ckpt>`; readings, not gates |
-| `distributed/` | Small helpers for distributed (multi-process) runs |
+| `ds_distributed/` | Small helpers for distributed (multi-process) runs. Renamed from `distributed/` on 2026-12-16: the old name hid dask's `distributed` from xarray. After a pull, move a leftover `distributed/` folder (only `__pycache__` inside) aside |
 | `tools/` | Stand-alone toolkits: `aifsens2_regen` (rebuilds the AIFS ensemble datasets) and `station_head` (building code for the station head adapter) |
 | `scripts/` | One-off analysis and figure scripts written for single investigations |
 | `docs/eval-repertoire/` | The repertoire of eval.cli tools: one section and one example figure per tool (`REPERTOIRE.md`) |

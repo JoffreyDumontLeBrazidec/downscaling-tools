@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import traceback
 from argparse import Namespace
 from pathlib import Path
 
 import numpy as np
 
+from eval.shared import timing
 from eval.suite.cases import CaseList, prediction_index, resolve_date
 from eval.suite.stitch import stitch
 
@@ -149,14 +151,17 @@ def build_suite(runs: dict[str, Path], cases: CaseList, out: Path, *, obs: dict[
     def page(num: str, title: str, fn):
         if title.split(":")[0] not in pages:
             return
+        t0 = time.perf_counter()
         try:
-            paths, note = fn()
+            with timing.stage(f"suite page {num} {title.split(':')[0]}"):
+                paths, note = fn()
             record["pages"].append({"page": num, "title": title, "files": [str(p) for p in paths], "note": note})
             LOG.info("suite page %s done: %s", num, note)
         except Exception as exc:  # one page failing must not lose the others
             LOG.error("suite page %s failed: %s", num, exc)
             record["pages"].append({"page": num, "title": title, "files": [], "note": f"SKIPPED: {exc}",
                                     "trace": traceback.format_exc(limit=3)})
+        record["pages"][-1]["seconds"] = round(time.perf_counter() - t0, 1)
 
     # 01-02 spectra: exactly the leads of the case list (24 and 72 h), one page each, every run on it
     def spectra(step, fine_res=None):
@@ -310,5 +315,7 @@ def build_suite(runs: dict[str, Path], cases: CaseList, out: Path, *, obs: dict[
     for p in record["pages"]:
         files = ", ".join(Path(f).name for f in p["files"] if str(f).endswith(".png")) or "-"
         lines.append(f"- {p['page']} {p['title']}: {files}. {p['note']}")
+    lines += ["", "Seconds per page: " + ", ".join(f"{p['page']} {p['seconds']:.0f}" for p in record["pages"])
+              + f" (peak memory {timing.peak_rss_gb():.1f} GB)."]
     (out / "SUITE.md").write_text("\n".join(lines) + "\n")
     return record

@@ -40,6 +40,8 @@ Lane configuration (the ``obs_points:`` block); only ``cache`` is required:
   cache          The observation cache directory, or a list or mapping of candidate directories (one
                  per cluster); the first that exists on this machine is used.
   vars           Default [2t, 10ff, msl, tp].
+  workers        Processes for the scoring: N start dates at a time, or auto (the CPUs of the Slurm task).
+                 Default 1 (or $EVAL_OBS_WORKERS). Same output files as 1; memory = one file per process.
   regions        Mapping name -> [lat0, lat1, lon0, lon1] (lon -180..180, bounds included as in quaver's
                  domains) or null for every station. Default: all, e2box (11-69 N, 79 W-39 E) and europe
                  (35-75 N, 12.5 W-42.5 E), quaver's two card domains, 40-70N, 25-40N, 10-25N.

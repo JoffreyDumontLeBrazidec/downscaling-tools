@@ -1066,3 +1066,65 @@ def test_spread_baselines_and_no_truth_file_in_run(tmp_path):
     a = df[df.row == "model"].set_index(key).fcrps
     b = df2[df2.row == "model"].set_index(key).fcrps
     assert np.allclose(a, b.loc[a.index])
+
+
+# ----------------------------------------------------------------------------- workers
+def _tree(folder):
+    return {p.name: p.read_bytes() for p in sorted(Path(folder).iterdir()) if p.is_file()}
+
+
+@pytest.mark.parametrize("mixed", [False, True, "close"])
+def test_workers_give_the_same_files_as_the_serial_run(tmp_path, mixed, caplog):
+    """One start date per process, parts joined in date order: every output file is byte-identical to workers=1.
+    ``mixed`` = one date carries a native input and the others do not, so the guessed input height column
+    differs between parts; ``close`` = one date's grid differs by 1e-7 deg. Both must fall back to the serial loop
+    (and still be identical)."""
+    from eval.evaluators.obs_points import runner
+
+    cache = _cache(tmp_path)
+    pred = _pred(tmp_path, "run", 1.0, 0)
+    if mixed == "close":   # same_grid (np.allclose) keeps the serial matcher; the parts must not be joined
+        for step in STEPS:
+            with nc.Dataset(str(pred / f"predictions_{DATES[1]}_step{step:03d}.nc"), "a") as d:
+                d["lat_hres"][:] = d["lat_hres"][:] + 1e-7
+    elif mixed:
+        side = tmp_path / "side"   # _add_native_x works on every file of a folder
+        side.mkdir()
+        names = [f"predictions_{DATES[1]}_step{step:03d}.nc" for step in STEPS]
+        for name in names:
+            (pred / name).rename(side / name)
+        _add_native_x(side)
+        for name in names:
+            (side / name).rename(pred / name)
+    cfg = {"cache": str(cache), "seeps": False}
+    one = runner.run(pred, {}, dict(cfg), output_dir=tmp_path / "w1")
+    with caplog.at_level("WARNING"):
+        three = runner.run(pred, {}, dict(cfg), output_dir=tmp_path / "w3", workers=3)
+    a, b = _tree(one), _tree(three)
+    assert a.keys() == b.keys() and "scores_per_date.csv" in a
+    assert [k for k in a if a[k] != b[k]] == []
+    assert ("scoring again serially" in caplog.text) == bool(mixed)
+    assert not runner._CTX
+
+
+def test_resolve_workers(monkeypatch):
+    from eval.evaluators.obs_points.runner import _date_chunks, resolve_workers
+
+    monkeypatch.delenv("EVAL_OBS_WORKERS", raising=False)
+    assert resolve_workers(None, 30) == 1
+    assert resolve_workers(8, 3) == 3 and resolve_workers("4", 30) == 4
+    monkeypatch.setenv("SLURM_CPUS_PER_TASK", "6")
+    assert resolve_workers("auto", 30) == 6
+    monkeypatch.setenv("EVAL_OBS_WORKERS", "2")
+    assert resolve_workers(None, 30) == 2
+    monkeypatch.setenv("EVAL_OBS_WORKERS", "many")
+    assert resolve_workers(None, 30) == 1          # a bad environment value never fails the default path
+    with pytest.raises(ValueError, match="whole number"):
+        resolve_workers("abc", 30)
+
+    class P:
+        def __init__(self, date):
+            self.date = date
+
+    assert [len(c) for c in _date_chunks([P("a"), P("a"), P("b")])] == [2, 1]
+    assert _date_chunks([P("a"), P("b"), P("a")]) is None

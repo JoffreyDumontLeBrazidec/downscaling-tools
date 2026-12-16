@@ -30,6 +30,17 @@ from eval.cli._common import LOG, Command
 SUMMARY = "Fetch observation caches (Atos) and compare two runs against observations."
 
 
+def _workers_arg(text: str):
+    import argparse
+
+    from eval.evaluators.obs_points.runner import parse_workers
+
+    try:
+        return parse_workers(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
 def register(subparsers) -> argparse.ArgumentParser:
     p = subparsers.add_parser("obs", help=SUMMARY, description=__doc__.split("\n\n")[1],
                               formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -83,6 +94,10 @@ def register(subparsers) -> argparse.ArgumentParser:
                     help="An extra region (bounds included, lon -180..180), added to the regions in force. Repeatable.")
     sc.add_argument("--dates", default=None, help="Comma-separated YYYYMMDD dates to read (default: every file).")
     sc.add_argument("--steps", default=None, help="Comma-separated lead hours to read (default: every file).")
+    sc.add_argument("--workers", default=None, metavar="N|auto", type=_workers_arg,
+                    help="Score N start dates at a time in separate processes (auto = the CPUs of the Slurm task). "
+                         "The tables are the same as with 1; each process holds one file in memory. Default 1 "
+                         "(or $EVAL_OBS_WORKERS).")
     sc.add_argument("--overwrite", action="store_true",
                     help="Reuse a non-empty --out: once the new tables are written, its old contents move to "
                          "<out>.replaced-<UTC time>. A failed run leaves --out unchanged.")
@@ -262,7 +277,7 @@ def _score(args) -> Path:
                          "the run scores there and moves the tables into --out on success") from exc
     try:
         with configured(cfg):
-            obs_run(pred, {}, cfg, output_dir=work, overwrite=False, run_label=label)
+            obs_run(pred, {}, cfg, output_dir=work, overwrite=False, run_label=label, workers=args.workers)
             meta_path = work / "run_meta.json"
             if meta_path.exists():   # how this table was made, next to the evaluator's own provenance
                 meta = json.loads(meta_path.read_text())

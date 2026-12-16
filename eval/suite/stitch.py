@@ -46,5 +46,6 @@ def stitch(rows: list[list[Path]], out: Path, *, title: str | None = None, pad: 
         y += im.height + pad
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    page.save(out, optimize=True)
+    # no optimize=True: Pillow's slowest compression took 154 s of a 980 s suite for the same pixels (job 30015063)
+    page.save(out)
     return out

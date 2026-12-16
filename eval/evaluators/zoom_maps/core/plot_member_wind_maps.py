@@ -43,6 +43,7 @@ Canonical invocation: ``python -m eval.cli zoom_maps ...`` (also runnable as
 from __future__ import annotations
 
 import argparse
+import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -616,13 +617,34 @@ def _layer_inside(ax, layer: tuple, bounds) -> np.ndarray:
     return inside_bounds(bounds, gy, gx)
 
 
+def _gouraud_mesh(ax, tri, data, *, cmap, vmin: float, vmax: float):
+    """``ax.tripcolor(tri, data, shading="gouraud", rasterized=True)`` without the data-limit pass.
+
+    matplotlib before 3.11 adds the mesh with ``autolim=True``, which builds one Path object per triangle only to
+    find the data limits: 300 of the 980 s of a profiled suite (Atos job 30015063, 30 calls, 19.8 million paths).
+    The limits are the corners of the triangulation, as matplotlib 3.11 itself now sets them; the pixels are the same.
+    """
+    from matplotlib.collections import TriMesh
+
+    values = np.asarray(data)
+    if values.shape != tri.x.shape:
+        raise ValueError(f"gouraud mesh needs one value per point: {values.shape} values, {tri.x.shape} points")
+    mesh = TriMesh(tri, alpha=1.0, array=values, cmap=cmap, rasterized=True)   # alpha 1.0 as tripcolor passes it
+    mesh.set_clim(vmin, vmax)
+    mesh.autoscale_None()
+    ax.grid(False)
+    ax.update_datalim(((tri.x.min(), tri.y.min()), (tri.x.max(), tri.y.max())))
+    ax.autoscale_view()
+    ax.add_collection(mesh, autolim=False)
+    return mesh
+
+
 def _draw_layer(ax, layer: tuple, *, cmap, vmin: float, vmax: float):
     import cartopy.crs as ccrs
 
     kind, geometry, data = layer
     if kind == "tri":
-        return ax.tripcolor(geometry, data, shading="gouraud", cmap=cmap,
-                            vmin=vmin, vmax=vmax, rasterized=True)
+        return _gouraud_mesh(ax, geometry, data, cmap=cmap, vmin=vmin, vmax=vmax)
     gx, gy = geometry
     return ax.pcolormesh(gx, gy, data, transform=ccrs.PlateCarree(), cmap=cmap,
                          vmin=vmin, vmax=vmax, shading="auto", rasterized=True)
@@ -641,11 +663,47 @@ def is_single_field(da) -> bool:
     return bool(np.array_equal(a, b, equal_nan=True))
 
 
+def input_source(ds, warn: bool = True):
+    """Where the input panel comes from: ``(variable, lat, lon, note)`` or ``None`` when the file has no input.
+
+    Newer files carry the native input ``x`` on ``lat_lres``/``lon_lres``. Older or lean files carry only
+    ``x_interp`` on the output grid: the panel is then drawn from it and its title says so, instead of the whole
+    command failing with "No variable named 'lat_lres'" (seen in judge and suite reads, docs 3-26 Nov 2026).
+    """
+    if "x" in ds and "lat_lres" in ds and "lon_lres" in ds:
+        return "x", ds["lat_lres"].values, ds["lon_lres"].values, ""
+    log = logging.getLogger(__name__).warning if warn else (lambda *a: None)
+    for name in ("x_interp_members", "x_interp"):   # each member its own input where the file has them
+        if name in ds:
+            log("zoom_maps: no native input (x on lat_lres) in the file; the input panel is drawn from %s, "
+                                                "the input interpolated to the output grid.", name)
+            return name, ds["lat_hres"].values, ds["lon_hres"].values, " [interpolated to the output grid]"
+    log("zoom_maps: the file carries no input (x or x_interp); the input panel is left out.")
+    return None
+
+
+def pick_input_member(d, member: int):
+    """One slice of an ``input_member`` axis (an interpolated input kept per input member), else ``d`` unchanged.
+
+    With a coordinate, the slice labelled ``member``. Without one, the axis is positional and the files this
+    repository writes number their members from 1, so member m is position m - 1. A size-1 axis, or a member
+    outside the axis, gives the first slice.
+    """
+    if "input_member" not in d.dims:
+        return d
+    n = d.sizes["input_member"]
+    if "input_member" in d.coords:
+        labels = [int(v) for v in np.asarray(d["input_member"].values).reshape(-1)]
+        return d.isel(input_member=labels.index(member) if member in labels else 0)
+    return d.isel(input_member=member - 1 if 1 <= member <= n else 0)
+
+
 def _member_slice(da, member: int) -> np.ndarray:
     """Select one member as (grid_point, weather_state), matching the spectra proxy convention."""
     d = da.isel(sample=0) if "sample" in da.dims else da
     if "ensemble_member" in d.dims:
         d = d.sel(ensemble_member=member)
+    d = pick_input_member(d, member)
     arr = np.asarray(d.values, dtype=np.float64)
     if d.dims and d.dims[0] == "weather_state" and arr.ndim == 2:
         arr = arr.T
@@ -942,12 +1000,13 @@ def run_member_grid(args: argparse.Namespace) -> int:
         if not members:
             members = here
         if i == 0:
-            titles, hres = panel_titles(user_titles, ds["lat_lres"].size, lat_h.size,
-                                        ds["lat_lres"].values, lat_h)
-            if not args.no_input:
-                panels.append(("eefo", ds["lat_lres"].values, ds["lon_lres"].values,
-                               input_res(ds["lat_lres"].values), here,
-                               [_field(_member_slice(ds["x"], m), states, spec) for m in here]))
+            src = input_source(ds, warn=not args.no_input)
+            lat_in = src[1] if src else lat_h
+            titles, hres = panel_titles(user_titles, lat_in.size, lat_h.size, lat_in, lat_h)
+            if src and not args.no_input:
+                titles["eefo"] = titles["eefo"] + src[3]
+                panels.append(("eefo", lat_in, src[2], input_res(lat_in), here,
+                               [_field(_member_slice(ds[src[0]], m), states, spec) for m in here]))
             if not args.no_truth:
                 # one analysis copied into every member slot (iekm) is drawn once, not ten times
                 tm = here[:1] if is_single_field(ds["y"]) else here
@@ -1025,12 +1084,14 @@ def run(args: argparse.Namespace) -> int:
         states = [str(s) for s in ds["weather_state"].values]
         lat_h, lon_h = ds["lat_hres"].values, ds["lon_hres"].values
         if i == 0:
-            titles, hres = panel_titles(user_titles, ds["lat_lres"].size, lat_h.size,
-                                        ds["lat_lres"].values, lat_h)
-            if not args.no_input:
-                panels.append(("eefo", ds["lat_lres"].values, ds["lon_lres"].values,
-                               _field(_member_slice(ds["x"], args.member), states, spec),
-                               input_res(ds["lat_lres"].values)))
+            src = input_source(ds, warn=not args.no_input)
+            lat_in = src[1] if src else lat_h
+            titles, hres = panel_titles(user_titles, lat_in.size, lat_h.size, lat_in, lat_h)
+            if src and not args.no_input:
+                titles["eefo"] = titles["eefo"] + src[3]
+                panels.append(("eefo", lat_in, src[2],
+                               _field(_member_slice(ds[src[0]], args.member), states, spec),
+                               input_res(lat_in)))
             if not args.no_truth:
                 panels.append(("enfo", lat_h, lon_h,
                                _field(_member_slice(ds["y"], args.member), states, spec), DEFAULT_HRES_RES))
