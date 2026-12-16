@@ -166,6 +166,13 @@ class GlobalNoise:
 
     def _randn(self, *size, **kw):
         shp = tuple(size[0]) if len(size) == 1 and isinstance(size[0], (tuple, list, torch.Size)) else tuple(size)
+        # 16 Dec 2026 (as kit_g, 8 Dec): code with the sharded-noise fix (dd6da1d5d, via c7976b8a) draws the FULL grid itself and
+        # shards it; count that draw as the full draw (same field, same sums), pass it through (smokes 3220686/687/688 failed here).
+        if self.world > 1 and len(shp) == 5 and int(shp[-2]) == self.n_grid:
+            z = self._orig(*size, **kw)
+            zd = z.double()
+            self.full.append((float(zd.sum().item()), float((zd * zd).sum().item())))
+            return z
         if self.world > 1 and len(shp) == 5 and int(shp[-2]) == self.sizes[self.rank]:
             z = self._orig(shp[:-2] + (self.n_grid,) + shp[-1:], **kw)
             zd = z.double()
