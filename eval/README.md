@@ -38,6 +38,17 @@ python -m eval.cli judge --lane o320_o1280 --host jupiter \
     --output-dir <read_dir> --weights "EMA-10000 / EMA-10000"
 ```
 
+### How long it took, and using the CPUs you asked for (16 Dec 2026)
+
+- Every `eval.cli` run that lasts 2 s or more logs a table at exit: stage (evaluator or suite page), seconds, peak
+  memory. `EVAL_TIMINGS=/path/timings.jsonl` appends one JSON line per process (command, argv, host, commit, Slurm
+  job, stages), so a whole read can share one file. `suite` also writes the seconds per page into `SUITE.md` and
+  `suite_manifest.json`. Quote these when you size a job (`eval/shared/timing.py`).
+- Station scoring (`obs score`, evaluator `obs_points`) used one core whatever the job asked for: 600 global 9 km
+  files took 15 h on 1 of 8 CPUs (Atos job 38733006). `obs score --workers N` (or `workers: N` in the evaluator
+  block, or `EVAL_OBS_WORKERS=N|auto`) scores N start dates at a time. The output files are byte-identical to
+  `--workers 1` (tested); memory is one file's fields per process. Do not split a read into slice jobs by hand.
+
 ### Before quoting a score (audit of 5 Nov 2026)
 
 Every `eval.cli evaluate` run writes `evaluators/provenance.md`: for each scorer, the verifying field, how

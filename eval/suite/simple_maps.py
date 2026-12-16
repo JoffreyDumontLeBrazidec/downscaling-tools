@@ -80,20 +80,25 @@ def load_panels(pred_file: Path, variable: str, member: int, model_label: str) -
     import xarray as xr
 
     from eval.evaluators.zoom_maps.core.plot_member_wind_maps import (
-        VARIABLES, _field, _member_slice, is_single_field,
+        VARIABLES, _field, _member_slice, input_source, is_single_field,
     )
 
     spec = VARIABLES[variable]
     with xr.open_dataset(pred_file) as ds:
         states = [str(s) for s in ds["weather_state"].values]
-        lat_l, lon_l = np.asarray(ds["lat_lres"].values, float), _wrap(ds["lon_lres"].values)
         lat_h, lon_h = np.asarray(ds["lat_hres"].values, float), _wrap(ds["lon_hres"].values)
-        x = _field(_member_slice(ds["x"], member), states, spec)
+        src = input_source(ds)   # native x, else x_interp on the output grid (said in the title), else no panel
+        if src:
+            lat_l, lon_l, x_note = np.asarray(src[1], float), _wrap(src[2]), src[3]
+            x = _field(_member_slice(ds[src[0]], member), states, spec)
         p = _field(_member_slice(ds["y_pred"], member), states, spec)
         y = _field(_member_slice(ds["y"], member), states, spec) if "y" in ds else None
         single = "y" in ds and is_single_field(ds["y"])
-    dl, dh = spacing_km(lat_l, lon_l), spacing_km(lat_h, lon_h)
-    out = [dict(title=f"Input member {member} ({dl:.1f} km)", lat=lat_l, lon=lon_l, val=x, dx=dl)]
+    dh = spacing_km(lat_h, lon_h)
+    out = []
+    if src:
+        dl = spacing_km(lat_l, lon_l)
+        out.append(dict(title=f"Input member {member} ({dl:.1f} km){x_note}", lat=lat_l, lon=lon_l, val=x, dx=dl))
     if y is not None and np.isfinite(y).any():
         t = f"Target ({dh:.1f} km)" if single else f"Target member {member} ({dh:.1f} km)"
         out.append(dict(title=t, lat=lat_h, lon=lon_h, val=y, dx=dh, target=True))

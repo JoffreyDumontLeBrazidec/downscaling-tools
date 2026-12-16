@@ -43,6 +43,7 @@ Canonical invocation: ``python -m eval.cli zoom_maps ...`` (also runnable as
 from __future__ import annotations
 
 import argparse
+import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -641,6 +642,24 @@ def is_single_field(da) -> bool:
     return bool(np.array_equal(a, b, equal_nan=True))
 
 
+def input_source(ds):
+    """Where the input panel comes from: ``(variable, lat, lon, note)`` or ``None`` when the file has no input.
+
+    Newer files carry the native input ``x`` on ``lat_lres``/``lon_lres``. Older or lean files carry only
+    ``x_interp`` on the output grid: the panel is then drawn from it and its title says so, instead of the whole
+    command failing with "No variable named 'lat_lres'" (seen in judge and suite reads, docs 3-26 Nov 2026).
+    """
+    if "x" in ds and "lat_lres" in ds and "lon_lres" in ds:
+        return "x", ds["lat_lres"].values, ds["lon_lres"].values, ""
+    for name in ("x_interp", "x_interp_members"):
+        if name in ds:
+            logging.getLogger(__name__).warning("zoom_maps: no native input (x on lat_lres) in the file; the input panel is drawn from %s, "
+                                                "the input interpolated to the output grid.", name)
+            return name, ds["lat_hres"].values, ds["lon_hres"].values, " [interpolated to the output grid]"
+    logging.getLogger(__name__).warning("zoom_maps: the file carries no input (x or x_interp); the input panel is left out.")
+    return None
+
+
 def _member_slice(da, member: int) -> np.ndarray:
     """Select one member as (grid_point, weather_state), matching the spectra proxy convention."""
     d = da.isel(sample=0) if "sample" in da.dims else da
@@ -942,12 +961,13 @@ def run_member_grid(args: argparse.Namespace) -> int:
         if not members:
             members = here
         if i == 0:
-            titles, hres = panel_titles(user_titles, ds["lat_lres"].size, lat_h.size,
-                                        ds["lat_lres"].values, lat_h)
-            if not args.no_input:
-                panels.append(("eefo", ds["lat_lres"].values, ds["lon_lres"].values,
-                               input_res(ds["lat_lres"].values), here,
-                               [_field(_member_slice(ds["x"], m), states, spec) for m in here]))
+            src = input_source(ds)
+            lat_in = src[1] if src else lat_h
+            titles, hres = panel_titles(user_titles, lat_in.size, lat_h.size, lat_in, lat_h)
+            if src and not args.no_input:
+                titles["eefo"] = titles["eefo"] + src[3]
+                panels.append(("eefo", lat_in, src[2], input_res(lat_in), here,
+                               [_field(_member_slice(ds[src[0]], m), states, spec) for m in here]))
             if not args.no_truth:
                 # one analysis copied into every member slot (iekm) is drawn once, not ten times
                 tm = here[:1] if is_single_field(ds["y"]) else here
@@ -1025,12 +1045,14 @@ def run(args: argparse.Namespace) -> int:
         states = [str(s) for s in ds["weather_state"].values]
         lat_h, lon_h = ds["lat_hres"].values, ds["lon_hres"].values
         if i == 0:
-            titles, hres = panel_titles(user_titles, ds["lat_lres"].size, lat_h.size,
-                                        ds["lat_lres"].values, lat_h)
-            if not args.no_input:
-                panels.append(("eefo", ds["lat_lres"].values, ds["lon_lres"].values,
-                               _field(_member_slice(ds["x"], args.member), states, spec),
-                               input_res(ds["lat_lres"].values)))
+            src = input_source(ds)
+            lat_in = src[1] if src else lat_h
+            titles, hres = panel_titles(user_titles, lat_in.size, lat_h.size, lat_in, lat_h)
+            if src and not args.no_input:
+                titles["eefo"] = titles["eefo"] + src[3]
+                panels.append(("eefo", lat_in, src[2],
+                               _field(_member_slice(ds[src[0]], args.member), states, spec),
+                               input_res(lat_in)))
             if not args.no_truth:
                 panels.append(("enfo", lat_h, lon_h,
                                _field(_member_slice(ds["y"], args.member), states, spec), DEFAULT_HRES_RES))

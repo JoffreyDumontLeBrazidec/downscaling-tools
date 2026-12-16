@@ -211,7 +211,7 @@ def _init_model_comm_group(device: str, global_rank: int, world_size: int):
         return dist.new_group(list(range(world_size)))
 
     # Slurm fallback, mirrors distributed/utils.py behavior.
-    from distributed.utils import init_parallel
+    from ds_distributed.utils import init_parallel
 
     return init_parallel(device, global_rank, world_size)
 

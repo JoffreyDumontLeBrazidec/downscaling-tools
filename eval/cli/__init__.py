@@ -117,8 +117,14 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     command: Command = args._command
-    if command.needs_lane:
-        from eval.cli._session import run_lane_command
-        run_lane_command(args, command)
-    else:
-        command.run(args)
+    from eval.shared import timing
+
+    try:
+        with timing.stage(f"total: {words[0] if words else ''}"):
+            if command.needs_lane:
+                from eval.cli._session import run_lane_command
+                run_lane_command(args, command)
+            else:
+                command.run(args)
+    finally:
+        timing.finish(words[0] if words else "", words)

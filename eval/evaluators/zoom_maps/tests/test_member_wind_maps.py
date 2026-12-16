@@ -249,3 +249,21 @@ def test_smooth_refine_never_leaves_native_range():
     v = rng.uniform(0, 30, x.size)
     (_, _, v2), = smooth_refine(Triangulation(x, y), [v])
     assert np.nanmin(v2) >= v.min() - 1e-9 and np.nanmax(v2) <= v.max() + 1e-9
+
+
+def test_input_source_falls_back_to_x_interp():
+    """A file without the native input draws its input panel from x_interp, and says so; with neither, no panel."""
+    import numpy as np
+    import xarray as xr
+
+    from eval.evaluators.zoom_maps.core.plot_member_wind_maps import input_source
+
+    hres = {"lat_hres": ("grid_point_hres", np.arange(4.0)), "lon_hres": ("grid_point_hres", np.arange(4.0))}
+    lres = {"lat_lres": ("grid_point_lres", np.arange(2.0)), "lon_lres": ("grid_point_lres", np.arange(2.0))}
+    native = xr.Dataset({**hres, **lres, "x": (("grid_point_lres",), np.zeros(2))})
+    interp = xr.Dataset({**hres, "x_interp": (("grid_point_hres",), np.zeros(4))})
+    name, lat, _, note = input_source(native)
+    assert (name, lat.size, note) == ("x", 2, "")
+    name, lat, _, note = input_source(interp)
+    assert (name, lat.size) == ("x_interp", 4) and "interpolated" in note
+    assert input_source(xr.Dataset(hres)) is None
