@@ -1073,12 +1073,13 @@ def _tree(folder):
     return {p.name: p.read_bytes() for p in sorted(Path(folder).iterdir()) if p.is_file()}
 
 
-@pytest.mark.parametrize("mixed", [False, True, "close"])
+@pytest.mark.parametrize("mixed", [False, True, "close", "boxes"])
 def test_workers_give_the_same_files_as_the_serial_run(tmp_path, mixed, caplog):
     """One start date per process, parts joined in date order: every output file is byte-identical to workers=1.
     ``mixed`` = one date carries a native input and the others do not, so the guessed input height column
     differs between parts; ``close`` = one date's grid differs by 1e-7 deg. Both must fall back to the serial loop
-    (and still be identical)."""
+    (and still be identical). ``boxes`` = a different set of points per date: the serial loop rebuilds its matcher
+    at each date as the parts do, so the parts are joined."""
     from eval.evaluators.obs_points import runner
 
     cache = _cache(tmp_path)
@@ -1087,6 +1088,15 @@ def test_workers_give_the_same_files_as_the_serial_run(tmp_path, mixed, caplog):
         for step in STEPS:
             with nc.Dataset(str(pred / f"predictions_{DATES[1]}_step{step:03d}.nc"), "a") as d:
                 d["lat_hres"][:] = d["lat_hres"][:] + 1e-7
+    elif mixed == "boxes":   # another set of grid points per start date (the S24 paper folders): joined, no fallback
+        import xarray as xr
+
+        for i, date in enumerate(DATES):
+            for step in STEPS:
+                f = pred / f"predictions_{date}_step{step:03d}.nc"
+                with xr.open_dataset(f) as ds:
+                    cut = ds.isel(grid_point_hres=slice(0, ds.sizes["grid_point_hres"] - 700 * i)).load()
+                cut.to_netcdf(f)
     elif mixed:
         side = tmp_path / "side"   # _add_native_x works on every file of a folder
         side.mkdir()
@@ -1103,7 +1113,7 @@ def test_workers_give_the_same_files_as_the_serial_run(tmp_path, mixed, caplog):
     a, b = _tree(one), _tree(three)
     assert a.keys() == b.keys() and "scores_per_date.csv" in a
     assert [k for k in a if a[k] != b[k]] == []
-    assert ("scoring again serially" in caplog.text) == bool(mixed)
+    assert ("scoring again serially" in caplog.text) == (mixed in (True, "close"))
     assert not runner._CTX
 
 
@@ -1128,3 +1138,20 @@ def test_resolve_workers(monkeypatch):
 
     assert [len(c) for c in _date_chunks([P("a"), P("a"), P("b")])] == [2, 1]
     assert _date_chunks([P("a"), P("b"), P("a")]) is None
+
+
+def test_kernel_sums_of_all_stations_give_the_weights_of_any_subset_bit_for_bit():
+    """The per-row cache in score_valid: kernel sums once for every station, subset per region."""
+    from eval.evaluators.obs_points.core.stations import (
+        density_kernel_sums, density_weights, density_weights_from_sums,
+    )
+
+    rng = np.random.default_rng(5)
+    n = 3000
+    lat = np.r_[rng.normal(50, 4, n // 2), rng.uniform(-80, 80, n - n // 2)]
+    lon = np.r_[rng.normal(10, 8, n // 2), rng.uniform(-180, 180, n - n // 2)]
+    pop_lat, pop_lon = np.r_[lat, rng.uniform(30, 70, 2000)], np.r_[lon, rng.uniform(-20, 40, 2000)]
+    sums = density_kernel_sums(lat, lon, pop_lat, pop_lon)
+    for m in (np.ones(n, bool), lat > 40, rng.random(n) < 0.1, (lon > 0) & (lat < 55)):
+        direct = density_weights(lat[m], lon[m], pop_lat, pop_lon)
+        assert direct.tobytes() == density_weights_from_sums(sums[m]).tobytes()
