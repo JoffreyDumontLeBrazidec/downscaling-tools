@@ -617,13 +617,34 @@ def _layer_inside(ax, layer: tuple, bounds) -> np.ndarray:
     return inside_bounds(bounds, gy, gx)
 
 
+def _gouraud_mesh(ax, tri, data, *, cmap, vmin: float, vmax: float):
+    """``ax.tripcolor(tri, data, shading="gouraud", rasterized=True)`` without the data-limit pass.
+
+    matplotlib before 3.11 adds the mesh with ``autolim=True``, which builds one Path object per triangle only to
+    find the data limits: 300 of the 980 s of a profiled suite (Atos job 30015063, 30 calls, 19.8 million paths).
+    The limits are the corners of the triangulation, as matplotlib 3.11 itself now sets them; the pixels are the same.
+    """
+    from matplotlib.collections import TriMesh
+
+    values = np.asarray(data)
+    if values.shape != tri.x.shape:
+        raise ValueError(f"gouraud mesh needs one value per point: {values.shape} values, {tri.x.shape} points")
+    mesh = TriMesh(tri, array=values, cmap=cmap, rasterized=True)
+    mesh.set_clim(vmin, vmax)
+    mesh.autoscale_None()
+    ax.grid(False)
+    ax.update_datalim(((tri.x.min(), tri.y.min()), (tri.x.max(), tri.y.max())))
+    ax.autoscale_view()
+    ax.add_collection(mesh, autolim=False)
+    return mesh
+
+
 def _draw_layer(ax, layer: tuple, *, cmap, vmin: float, vmax: float):
     import cartopy.crs as ccrs
 
     kind, geometry, data = layer
     if kind == "tri":
-        return ax.tripcolor(geometry, data, shading="gouraud", cmap=cmap,
-                            vmin=vmin, vmax=vmax, rasterized=True)
+        return _gouraud_mesh(ax, geometry, data, cmap=cmap, vmin=vmin, vmax=vmax)
     gx, gy = geometry
     return ax.pcolormesh(gx, gy, data, transform=ccrs.PlateCarree(), cmap=cmap,
                          vmin=vmin, vmax=vmax, shading="auto", rasterized=True)

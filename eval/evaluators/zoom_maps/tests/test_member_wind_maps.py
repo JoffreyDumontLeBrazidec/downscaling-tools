@@ -267,3 +267,29 @@ def test_input_source_falls_back_to_x_interp():
     name, lat, _, note = input_source(interp)
     assert (name, lat.size) == ("x_interp", 4) and "interpolated" in note
     assert input_source(xr.Dataset(hres)) is None
+
+
+def test_gouraud_mesh_draws_the_same_pixels_as_tripcolor():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from matplotlib.tri import Triangulation
+
+    from eval.evaluators.zoom_maps.core.plot_member_wind_maps import _gouraud_mesh
+
+    rng = np.random.default_rng(0)
+    x, y = rng.uniform(0, 10, 3000), rng.uniform(0, 5, 3000)
+    tri, v = Triangulation(x, y), np.sin(x) + y
+    shots = []
+    for ours in (False, True):
+        fig, ax = plt.subplots(figsize=(4, 3), dpi=100)
+        if ours:
+            _gouraud_mesh(ax, tri, v, cmap="viridis", vmin=0.0, vmax=5.0)
+        else:
+            ax.tripcolor(tri, v, shading="gouraud", cmap="viridis", vmin=0.0, vmax=5.0, rasterized=True)
+        fig.canvas.draw()
+        shots.append(np.asarray(fig.canvas.buffer_rgba()).copy())
+        plt.close(fig)
+    assert np.array_equal(*shots)
