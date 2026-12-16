@@ -1073,16 +1073,21 @@ def _tree(folder):
     return {p.name: p.read_bytes() for p in sorted(Path(folder).iterdir()) if p.is_file()}
 
 
-@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("mixed", [False, True, "close"])
 def test_workers_give_the_same_files_as_the_serial_run(tmp_path, mixed, caplog):
     """One start date per process, parts joined in date order: every output file is byte-identical to workers=1.
     ``mixed`` = one date carries a native input and the others do not, so the guessed input height column
-    differs between parts; the run must then fall back to the serial loop (and still be identical)."""
+    differs between parts; ``close`` = one date's grid differs by 1e-7 deg. Both must fall back to the serial loop
+    (and still be identical)."""
     from eval.evaluators.obs_points import runner
 
     cache = _cache(tmp_path)
     pred = _pred(tmp_path, "run", 1.0, 0)
-    if mixed:
+    if mixed == "close":   # same_grid (np.allclose) keeps the serial matcher; the parts must not be joined
+        for step in STEPS:
+            with nc.Dataset(str(pred / f"predictions_{DATES[1]}_step{step:03d}.nc"), "a") as d:
+                d["lat_hres"][:] = d["lat_hres"][:] + 1e-7
+    elif mixed:
         side = tmp_path / "side"   # _add_native_x works on every file of a folder
         side.mkdir()
         names = [f"predictions_{DATES[1]}_step{step:03d}.nc" for step in STEPS]
@@ -1098,7 +1103,7 @@ def test_workers_give_the_same_files_as_the_serial_run(tmp_path, mixed, caplog):
     a, b = _tree(one), _tree(three)
     assert a.keys() == b.keys() and "scores_per_date.csv" in a
     assert [k for k in a if a[k] != b[k]] == []
-    assert ("scoring again serially" in caplog.text) == mixed
+    assert ("scoring again serially" in caplog.text) == bool(mixed)
     assert not runner._CTX
 
 
@@ -1112,6 +1117,10 @@ def test_resolve_workers(monkeypatch):
     assert resolve_workers("auto", 30) == 6
     monkeypatch.setenv("EVAL_OBS_WORKERS", "2")
     assert resolve_workers(None, 30) == 2
+    monkeypatch.setenv("EVAL_OBS_WORKERS", "many")
+    assert resolve_workers(None, 30) == 1          # a bad environment value never fails the default path
+    with pytest.raises(ValueError, match="whole number"):
+        resolve_workers("abc", 30)
 
     class P:
         def __init__(self, date):

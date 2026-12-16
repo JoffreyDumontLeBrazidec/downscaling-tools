@@ -37,6 +37,17 @@ def peak_rss_gb() -> float:
         return 0.0
 
 
+def peak_child_rss_gb() -> float:
+    """Peak resident memory of the LARGEST finished child process in GB (0.0 with no child)."""
+    try:
+        import resource
+
+        kb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        return kb / (1024.0 ** 3 if sys.platform == "darwin" else 1024.0 ** 2)
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
 def _add(name: str, seconds: float, depth: int, ok: bool = True) -> dict:
     rec = {"stage": name, "seconds": round(seconds, 3), "peak_rss_gb": round(peak_rss_gb(), 3), "depth": depth,
            "ok": ok}
@@ -103,6 +114,10 @@ def table() -> str:
     for rec in _RECORDS:
         name = "  " * rec["depth"] + rec["stage"] + ("" if rec["ok"] else " (FAILED)")
         rows.append(f"{name:<48.48} {rec['seconds']:>10.1f} {rec['peak_rss_gb']:>12.2f}")
+    child = peak_child_rss_gb()
+    if child >= 0.05:
+        rows.append(f"peak RSS above is this process alone; its largest child process reached {child:.2f} GB "
+                    "(obs score --workers N: budget N times that, plus the parent)")
     return "\n".join(rows)
 
 
@@ -119,7 +134,7 @@ def finish(command: str, argv: list[str]) -> None:
             line = {"command": command, "argv": list(argv), "host": socket.gethostname(), "commit": _commit(),
                     "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "pid": os.getpid(),
                     "job": os.environ.get("SLURM_JOB_ID", ""), "cpus": os.environ.get("SLURM_CPUS_PER_TASK", ""),
-                    "stages": records()}
+                    "peak_child_rss_gb": round(peak_child_rss_gb(), 3), "stages": records()}
             path = Path(target)
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a") as fh:

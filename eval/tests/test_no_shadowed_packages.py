@@ -10,5 +10,6 @@ TAKEN = ("distributed", "dask", "xarray", "numpy", "scipy", "torch", "zarr", "pa
 
 
 def test_no_top_level_folder_shadows_a_library():
-    tracked = [n for n in TAKEN if any((ROOT / n).glob("*.py"))]
-    assert tracked == []
+    # a folder left with only __pycache__ after a pull still imports as a namespace package: it counts too
+    found = [n for n in TAKEN if (ROOT / n).is_dir()]
+    assert found == [], f"move these folders aside: {[str(ROOT / n) for n in found]}"

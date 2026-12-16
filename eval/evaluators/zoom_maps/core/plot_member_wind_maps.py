@@ -642,7 +642,7 @@ def is_single_field(da) -> bool:
     return bool(np.array_equal(a, b, equal_nan=True))
 
 
-def input_source(ds):
+def input_source(ds, warn: bool = True):
     """Where the input panel comes from: ``(variable, lat, lon, note)`` or ``None`` when the file has no input.
 
     Newer files carry the native input ``x`` on ``lat_lres``/``lon_lres``. Older or lean files carry only
@@ -651,12 +651,13 @@ def input_source(ds):
     """
     if "x" in ds and "lat_lres" in ds and "lon_lres" in ds:
         return "x", ds["lat_lres"].values, ds["lon_lres"].values, ""
-    for name in ("x_interp", "x_interp_members"):
+    log = logging.getLogger(__name__).warning if warn else (lambda *a: None)
+    for name in ("x_interp_members", "x_interp"):   # each member its own input where the file has them
         if name in ds:
-            logging.getLogger(__name__).warning("zoom_maps: no native input (x on lat_lres) in the file; the input panel is drawn from %s, "
+            log("zoom_maps: no native input (x on lat_lres) in the file; the input panel is drawn from %s, "
                                                 "the input interpolated to the output grid.", name)
             return name, ds["lat_hres"].values, ds["lon_hres"].values, " [interpolated to the output grid]"
-    logging.getLogger(__name__).warning("zoom_maps: the file carries no input (x or x_interp); the input panel is left out.")
+    log("zoom_maps: the file carries no input (x or x_interp); the input panel is left out.")
     return None
 
 
@@ -961,7 +962,7 @@ def run_member_grid(args: argparse.Namespace) -> int:
         if not members:
             members = here
         if i == 0:
-            src = input_source(ds)
+            src = input_source(ds, warn=not args.no_input)
             lat_in = src[1] if src else lat_h
             titles, hres = panel_titles(user_titles, lat_in.size, lat_h.size, lat_in, lat_h)
             if src and not args.no_input:
@@ -1045,7 +1046,7 @@ def run(args: argparse.Namespace) -> int:
         states = [str(s) for s in ds["weather_state"].values]
         lat_h, lon_h = ds["lat_hres"].values, ds["lon_hres"].values
         if i == 0:
-            src = input_source(ds)
+            src = input_source(ds, warn=not args.no_input)
             lat_in = src[1] if src else lat_h
             titles, hres = panel_titles(user_titles, lat_in.size, lat_h.size, lat_in, lat_h)
             if src and not args.no_input:

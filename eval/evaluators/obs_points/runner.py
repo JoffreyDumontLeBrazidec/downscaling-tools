@@ -576,6 +576,15 @@ def resolve_config(eval_config: dict) -> dict:
     }
 
 
+def _grid_digest(matcher) -> str:
+    """Exact identity of the grid a matcher was built on (``same_grid`` is only approximate)."""
+    import hashlib
+
+    h = hashlib.sha1(np.ascontiguousarray(matcher.lat, dtype=np.float64).tobytes())
+    h.update(np.ascontiguousarray(matcher.lon, dtype=np.float64).tobytes())
+    return h.hexdigest()
+
+
 _CTX: dict = {}   # what the scoring of a chunk reads (cfg, obs, hres, seeps_clim); set by run() before any fork
 
 
@@ -592,6 +601,7 @@ def _score_chunk(preds) -> dict:
     members = set()
     stations = defaultdict(list)
     matcher = input_matcher = None
+    grids = {"output": set(), "input": set()}   # digest of every grid a station matcher was built on
     input_h, input_sources = cfg["input_height_column"], set()
     input_h_how = "config (input_height_column)" if input_h else None
     height_notes = 0   # times the input height column was guessed or changed inside this chunk
@@ -613,6 +623,7 @@ def _score_chunk(preds) -> dict:
             # edge_deg=0: the station set (incl. the box-edge strip drop) is decided by the output-grid matcher
             # alone; the input matcher only gives each kept station its nearest native point (same stations)
             input_matcher = StationMatcher(g["lat"], g["lon"], 0.0)
+            grids["input"].add(_grid_digest(input_matcher))
             input_matcher.max_km = input_max_km(g["lat"], g["lon"], cfg)
             if not cfg["input_height_column"]:
                 guess = input_height_column(g["lat"], g["lon"])
@@ -630,6 +641,7 @@ def _score_chunk(preds) -> dict:
             kinds_seen.setdefault(row, set()).add(kind)
         if matcher is None or not matcher.same_grid(lat, lon):
             matcher = StationMatcher(lat, lon, cfg["box_edge_deg"])
+            grids["output"].add(_grid_digest(matcher))
         for v in list(fields):
             if degenerate_input(fields[v]["input"]):
                 degenerate[v].append(p.path.name)
@@ -671,7 +683,7 @@ def _score_chunk(preds) -> dict:
     return dict(rows=rows, ranks=ranks, log=log, files=files, window=window, hres_pool=hres_pool, members=members,
                 stations=dict(stations), input_sources=input_sources, degenerate=dict(degenerate),
                 constructions=constructions, kinds_seen=kinds_seen, input_h=input_h, input_h_how=input_h_how,
-                height_notes=height_notes, height_note_first=bool(log) and "height correction uses" in log[0])
+                grids=grids, height_notes=height_notes, height_note_first=bool(log) and "height correction uses" in log[0])
 
 
 NO_TRUTH_NOTE = "NOTE the files carry no truth (no y): model and input rows only"
@@ -698,7 +710,8 @@ def _merge_chunks(parts: list[dict]) -> dict | None:
     once, and the guessed input height column (with its note) is carried from file to file. The first is
     reproduced by keeping the note's first occurrence. The second is reproduced only in the plain case, where
     every part ends on the same column and wrote its note, if any, as its first log line; any other case
-    (mixed grids in one folder) returns None and ``run`` scores serially.
+    (mixed grids in one folder) returns None and ``run`` scores serially. A third is the station matcher, kept
+    from file to file while the grids are close: parts are joined only when their grids are bit-identical.
     """
     first = parts[0]
     if any((q["input_h"], q["input_h_how"]) != (first["input_h"], first["input_h_how"]) for q in parts):
@@ -706,6 +719,13 @@ def _merge_chunks(parts: list[dict]) -> dict | None:
     if any(q["height_notes"] > 1 or (q["height_notes"] == 1 and not q["height_note_first"]) for q in parts):
         return None
     if len({q["height_notes"] for q in parts}) > 1:
+        return None
+    # the serial loop keeps a station matcher while the next grid is CLOSE to its own (same_grid, np.allclose), so
+    # a part that built its matcher on a slightly different grid could match other points: join only when every
+    # matcher of every part was built on bit-identical coordinates
+    if len(set().union(*(q["grids"]["output"] for q in parts))) > 1:
+        return None
+    if len(set().union(*(q["grids"]["input"] for q in parts))) > 1:
         return None
     out = dict(rows=[], ranks=[], log=[], files=[], window=[], hres_pool={}, members=set(), stations=defaultdict(list),
                input_sources=set(), degenerate=defaultdict(list), constructions=set(), kinds_seen={},
@@ -730,13 +750,35 @@ def _merge_chunks(parts: list[dict]) -> dict | None:
     return out
 
 
+def parse_workers(value) -> int | str:
+    """'auto' or a whole number >= 1; anything else is a ValueError that names the accepted forms."""
+    text = str(value).strip().lower()
+    if text == "auto":
+        return "auto"
+    try:
+        n = int(text)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise ValueError(f"workers takes a whole number >= 1 or 'auto', not {value!r}")
+    return n
+
+
 def resolve_workers(value, n_chunks: int) -> int:
     """Processes for the scoring: ``value`` (an int, or 'auto' = the CPUs of the Slurm task), at most one per
-    start date. Default 1: each process holds one file's fields in memory, so more processes need more memory."""
+    start date. Default 1: each process holds one file's fields in memory, so more processes need more memory.
+    A bad ``$EVAL_OBS_WORKERS`` warns and counts as 1; a bad explicit value is an error."""
     if value in (None, "", 0, "0"):
-        value = os.environ.get("EVAL_OBS_WORKERS", 1)
-    if str(value).lower() == "auto":
-        value = os.environ.get("SLURM_CPUS_PER_TASK") or len(os.sched_getaffinity(0))
+        try:
+            value = parse_workers(os.environ.get("EVAL_OBS_WORKERS") or 1)
+        except ValueError as exc:
+            LOG.warning("obs_points: EVAL_OBS_WORKERS ignored (%s); scoring in 1 process", exc)
+            value = 1
+    else:
+        value = parse_workers(value)
+    if value == "auto":
+        affinity = getattr(os, "sched_getaffinity", None)
+        value = int(os.environ.get("SLURM_CPUS_PER_TASK") or (len(affinity(0)) if affinity else os.cpu_count() or 1))
     return max(1, min(int(value), n_chunks))
 
 
@@ -754,8 +796,14 @@ def _score_all(preds, workers) -> dict:
     from concurrent.futures import ProcessPoolExecutor
 
     LOG.info("obs_points: scoring %d start dates in %d processes", len(chunks), n)
-    with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("fork")) as pool:
-        parts = list(pool.map(_score_chunk, chunks))
+    from concurrent.futures.process import BrokenProcessPool
+
+    try:
+        with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("fork")) as pool:
+            parts = list(pool.map(_score_chunk, chunks))
+    except BrokenProcessPool as exc:
+        raise RuntimeError(f"obs_points: a scoring process died (most often out of memory: {n} processes each hold "
+                           "one file's fields); ask for more memory or lower `workers`") from exc
     merged = _merge_chunks(parts)
     if merged is None:
         LOG.warning("obs_points: the files do not share one input grid or height column, so the parts cannot be "
