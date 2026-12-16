@@ -15,8 +15,8 @@ from eval.shared.precip.sources import is_degenerate_channel
 from eval.discovery.predictions import find_predictions
 from eval.evaluators.obs_points.core.scores import _wmean, ensemble_scores, rank_counts, seeps
 from eval.evaluators.obs_points.core.stations import (
-    StationMatcher, analysis_column, analysis_departure_ok, density_kernel_sums, density_weights, density_weights_from_sums,
-    height_masks, limits_of, load_cache,
+    StationMatcher, analysis_column, analysis_departure_ok, density_kernel_sums, density_weights,
+    density_weights_from_sums, height_masks, limits_of, load_cache,
     load_seeps_clim, region_masks, resolve_cache, xyz,
 )
 from eval.evaluators.obs_points.core.summary import DEFAULT_PAIRS, SSR_NOTE, paired, summarise, write_summary_md
@@ -434,7 +434,7 @@ def score_valid(var, fields, obs_v, hres_v, matcher, *, date, lead, cfg, seeps_c
     masks = region_masks(slat, slon, cfg["regions"])
     masks.update(height_masks(dz_abs, cfg["height_classes"]))
     rows, ranks = [], []
-    kernel_sums: dict = {}   # (row, its population mask) -> station-density kernel sums of every station
+    kernel_sums: dict = {}   # population mask -> station-density kernel sums of every station
     for r in radii:
         ball = None if r == 0 else matcher.discs(idx, r)
         ball_in = ball if input_matcher is None or r == 0 else input_matcher.discs(idx_in, r)
@@ -491,7 +491,7 @@ def score_valid(var, fields, obs_v, hres_v, matcher, *, date, lead, cfg, seeps_c
                             # one population per row: its kernel sums are computed once for every station and
                             # subset per region / height class / variant / radius (108 calls per file before,
                             # 77 % of a profiled run; same weights bit for bit)
-                            key = (k, pop_an[k].tobytes())
+                            key = pop_an[k].tobytes()   # rows that share a population share its sums
                             if key not in kernel_sums:
                                 pp = pop[pop_an[k]]
                                 kernel_sums[key] = density_kernel_sums(slat, slon, pp.lat.to_numpy(),
@@ -629,7 +629,7 @@ def _score_chunk(preds) -> dict:
     # one ("first"), and of the matcher it ends with ("last"), per kind: what _merge_chunks needs to know whether
     # the serial loop, arriving with the matcher of the dates before, would have built the same one
     grids = {"output": {"first": None, "last": None}, "input": {"first": None, "last": None}}
-    input_reset = False   # the input matcher was dropped (a file without native x) before this chunk built one
+    input_reset = False   # the input matcher was dropped at least once in this chunk (a file without native x)
     input_h, input_sources = cfg["input_height_column"], set()
     input_h_how = "config (input_height_column)" if input_h else None
     height_notes = 0   # times the input height column was guessed or changed inside this chunk
@@ -736,6 +736,26 @@ def _date_chunks(preds) -> list | None:
     return chunks
 
 
+def _check_grids_in_order(parts) -> list:
+    """Consume the parts in date order; mark each with ``grids_join`` (the serial loop, arriving with the matchers
+    of the parts before, would hold the same ones) and drop its grid coordinates at once. The coordinates of a
+    global 9 km grid are 100 MB per part: only the previous part's are kept, never all of them."""
+    held = {"output": None, "input": None}
+    done = []
+    for q in parts:
+        ok = True
+        for kind in ("output", "input"):
+            g = q["grids"][kind]
+            ok = ok and _serial_would_build_the_same(held[kind], g["first"])
+            if kind == "output":
+                held[kind] = g["last"] or held[kind]
+            else:   # a part that ended on a file without native x leaves the serial loop with no input matcher
+                held[kind] = g["last"] if (g["last"] or q["input_reset"]) else held[kind]
+        q["grids_join"], q["grids"] = ok, None
+        done.append(q)
+    return done
+
+
 def _merge_chunks(parts: list[dict]) -> dict | None:
     """The parts of ``_score_chunk`` joined in order, equal to one serial call; None when equality is not certain.
 
@@ -757,15 +777,8 @@ def _merge_chunks(parts: list[dict]) -> dict | None:
     # the serial loop keeps a station matcher while the next grid is CLOSE to its own (same_grid, np.allclose), so
     # a part that built its matcher on a slightly different grid could match other points. A grid that is not even
     # close (another box per start date, as in the S24 paper folders) is rebuilt by the serial loop as well: fine.
-    for kind in ("output", "input"):
-        held = None
-        for q in parts:
-            if not _serial_would_build_the_same(held, q["grids"][kind]["first"]):
-                return None
-            if kind == "output":
-                held = q["grids"][kind]["last"] or held
-            else:   # a part that ended on a file without native x leaves the serial loop with no input matcher
-                held = q["grids"][kind]["last"] if (q["grids"][kind]["last"] or q["input_reset"]) else held
+    if not all(q["grids_join"] for q in parts):
+        return None
     out = dict(rows=[], ranks=[], log=[], files=[], window=[], hres_pool={}, members=set(), stations=defaultdict(list),
                input_sources=set(), degenerate=defaultdict(list), constructions=set(), kinds_seen={},
                input_h=first["input_h"], input_h_how=first["input_h_how"])
@@ -839,7 +852,7 @@ def _score_all(preds, workers) -> dict:
 
     try:
         with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("fork")) as pool:
-            parts = list(pool.map(_score_chunk, chunks))
+            parts = _check_grids_in_order(pool.map(_score_chunk, chunks))
     except BrokenProcessPool as exc:
         raise RuntimeError(f"obs_points: a scoring process died (most often out of memory: {n} processes each hold "
                            "one file's fields); ask for more memory or lower `workers`") from exc
@@ -851,7 +864,7 @@ def _score_all(preds, workers) -> dict:
         return _score_chunk(preds)
     merged = _merge_chunks(parts)
     if merged is None:
-        LOG.warning("obs_points: the files do not share one input grid or height column, so the parts cannot be "
+        LOG.warning("obs_points: the files change grid slightly or change input height column, so the parts cannot be "
                     "joined with certainty; scoring again serially")
         return _score_chunk(preds)
     return merged

@@ -100,6 +100,9 @@ def unit_xyz(lat, lon) -> np.ndarray:
     )
 
 
+KERNEL_BLOCK = 1000   # stations per pass of the pair maths
+
+
 def _kernel_sums(xyz, pop, neighbours, sc: float) -> np.ndarray:
     # Every (station, neighbour) pair at once; only the sum per station stays in a loop, so that each sum adds
     # the same numbers in the same order as before (16 Dec 2026: the per-station loop of small numpy calls was
@@ -128,7 +131,8 @@ def station_kernel_sums(lat, lon, scangle: float = 0.75, pop_lat=None, pop_lon=N
     The sum of one station depends on that station and the population only, never on the other stations asked
     for. So with a fixed population the sums of every station can be computed once and subset for each region
     or height class: ``station_density_weights(lat[m], lon[m], pop...)`` equals ``weights_from_kernel_sums(
-    sums[m])`` bit for bit (test_obs_crps_kernel_sums). Without a population the stations are their own
+    sums[m])`` bit for bit (test_kernel_sums_of_all_stations_give_the_weights_of_any_subset_bit_for_bit).
+    Without a population the stations are their own
     population and the sums do depend on the subset.
     """
     sc = float(scangle) * np.pi / 180.0
@@ -136,8 +140,11 @@ def station_kernel_sums(lat, lon, scangle: float = 0.75, pop_lat=None, pop_lon=N
     pop = xyz if pop_lat is None else unit_xyz(pop_lat, pop_lon)
     tree = cKDTree(pop)
     chord = 2.0 * np.sin(min(4.0 * sc, np.pi) / 2.0)
-    neighbours = tree.query_ball_point(xyz, r=chord)
-    return _kernel_sums(xyz, pop, neighbours, sc)
+    out = np.empty(len(xyz), dtype=float)
+    for a in range(0, len(xyz), KERNEL_BLOCK):   # blocks bound the memory of the pair arrays (dense networks)
+        block = xyz[a:a + KERNEL_BLOCK]
+        out[a:a + KERNEL_BLOCK] = _kernel_sums(block, pop, tree.query_ball_point(block, r=chord), sc)
+    return out
 
 
 def weights_from_kernel_sums(kernel_sum) -> np.ndarray:
