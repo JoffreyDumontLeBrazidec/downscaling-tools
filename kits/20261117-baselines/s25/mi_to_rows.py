@@ -54,12 +54,17 @@ def member_attrs(z) -> dict:
     (eval.shared.provenance.ensemble_construction) read how the ensemble was built: 'pf' = draw k from input member k.
     Without them obs_points falls back to 'assumed single input' (false label on the S24 rows, 16 Dec 2026)."""
     if "attrs" not in z.files:
+        print("WARN: MI npz has no attrs: the row will be labelled 'assumed single input'", flush=True)
         return {}
     try:
         m = json.loads(str(z["attrs"]))
     except (ValueError, TypeError):
+        print("WARN: MI npz attrs not json: the row will be labelled 'assumed single input'", flush=True)
         return {}
-    return {k: str(m[k]) for k in ("member_mode", "member_rule", "member_store") if m.get(k) is not None}
+    out = {k: str(m[k]) for k in ("member_mode", "member_rule", "member_store") if m.get(k) is not None}
+    if "member_mode" not in out:
+        print("WARN: MI npz attrs carry no member_mode: the row will be labelled 'assumed single input'", flush=True)
+    return out
 
 
 def main():
@@ -102,13 +107,17 @@ def main():
             y_pred = np.stack([f[v][:, pidx] for v in SAVE_VARS], axis=-1)
             assert np.isfinite(y_pred).all(), f"non-finite {d} +{L}"
             tmp = rows / (name + ".part")
+            seed_rule = "y_pred member k = draw k, seed derive_draw_seed(1234, date, lead, k-1), GlobalNoise"
+            row_attrs = dict(model=model_attr(a, z), truth="y = od enfo cf", date=d, lead=L, member_rule=seed_rule,
+                             source=str(mi / d), tp_units="m per 12 h")
+            ma = member_attrs(z)
+            if "member_rule" in ma:
+                row_attrs["draw_seed_rule"] = seed_rule     # keep the seed text, as patch_member_mode.py does
+            row_attrs |= ma
             write_row_file(tmp, lat=tpl["lat_hres"], lon=tpl["lon_hres"], point_index=pidx, states=list(SAVE_VARS), y=tpl["y"],
                            y_pred=y_pred, x=tpl["x"], lat_lres=tpl["lat_lres"], lon_lres=tpl["lon_lres"],
                            lres_index=tpl["lres_index"], extra=tpl["extra"],
-                           attrs=dict(model=model_attr(a, z),
-                                      truth="y = od enfo cf", date=d, lead=L, member_rule="y_pred member k = draw k, seed "
-                                      "derive_draw_seed(1234, date, lead, k-1), GlobalNoise", source=str(mi / d), tp_units="m per 12 h")
-                           | member_attrs(z))
+                           attrs=row_attrs)
             tmp.rename(rows / name)
         print("ROWS", d, flush=True)
     print("MI_ROWS_DONE", flush=True)

@@ -2,25 +2,44 @@
 
 Row files made by mi_to_rows.py before 16 Dec carry no member_mode, so eval.shared.provenance labels them "assumed single
 input" although the MI predictor draws member k from input member eefo pf k. For each predictions_<date>_step<LLL>.nc:
-  1. if the source MI npz (row attr 'source' / pred_<date>_step<LLL>.npz) is readable: copy its member_mode / member_rule /
-     member_store (only member_mode 'pf' is written) and check its seeds against the row's draw-seed rule;
-  2. else (npz on another cluster or purged): pairing test on the row file itself: msl on 5-degree boxes, anomaly from the
-     ensemble mean, RMS(y_pred member k - x member j); member_mode 'pf' only when member k is closest to input k for ALL k
-     and the mean diagonal is below half the mean off-diagonal; member_mode_source says which route set it.
-Nothing is written when neither route proves pairing. Idempotent (files that already carry member_mode are skipped).
-Usage: python3 patch_member_mode.py ROWS_DIR [ROWS_DIR ...] [--dry-run]   (prints one line per file + a PATCH_SUMMARY line)
+  * pairing test on the row file, always: msl on 5-degree boxes, anomaly from the ensemble mean, RMS(y_pred member k -
+    x member j); passes when member k is closest to input k for ALL k and the mean diagonal is below half the off-diagonal;
+  * source MI npz (row attr 'source' / pred_<date>_step<LLL>.npz), when readable: its member_mode must be 'pf' and its seeds
+    must equal derive_draw_seed(seed_base, date, lead, k);
+  * written: npz readable and says pf and seeds match and test passes (route npz+test), or npz not readable and test passes
+    (route test). npz readable but not pf, seeds differing, or test failing with an npz that says pf = CONFLICT, nothing
+    written. Test failing without npz = UNPROVEN, nothing written.
+Files are opened read-only to decide; a write goes to <name>.part (copy), attrs set there (member_mode last), then
+os.replace. Files with competitor_row or member_mode are skipped. Do not run while scoring jobs read the rows.
+Usage: python3 patch_member_mode.py ROWS_DIR [ROWS_DIR ...] [--dry-run]   (one line per file + PATCH_SUMMARY)
 """
+import argparse
 import json
-import sys
+import os
+import shutil
 from pathlib import Path
 
 import netCDF4
 import numpy as np
 
 
-def npz_attrs(path):
-    with np.load(path) as z:          # reads only the 'attrs' member of the zip
-        return json.loads(str(z["attrs"])) if "attrs" in z.files else {}
+def npz_info(path):
+    """(attrs dict, seeds list) of an MI npz; reads only the small members."""
+    with np.load(path) as z:
+        raw = z["attrs"] if "attrs" in z.files else None
+        seeds = [int(s) for s in z["seeds"]] if "seeds" in z.files else None
+    if raw is None:
+        return {}, seeds
+    raw = np.asarray(raw)
+    raw = raw.reshape(-1)[0] if raw.shape else raw.item()
+    if isinstance(raw, bytes):
+        raw = raw.decode()
+    return json.loads(str(raw)), seeds
+
+
+def rule_seeds(base, date, lead, n):
+    return [int(np.random.SeedSequence([int(base), int(date), int(lead), k]).generate_state(1, dtype=np.uint32)[0])
+            for k in range(n)]
 
 
 def box(lat, lon, f):
@@ -31,11 +50,13 @@ def box(lat, lon, f):
 
 
 def pairing_test(ds):
-    """(passed, text) for msl: draw k closest to input k for every k, diagonal well below the off-diagonal."""
+    """(passed, text) for msl: draw k closest to the row's native input member k for every k."""
     states = [str(s) for s in ds["weather_state"][:]]
+    if "msl" not in states:
+        return False, "no msl in the row"
     i = states.index("msl")
-    yp = np.asarray(ds["y_pred"][0, :, :, i], np.float64)            # (members, points)
-    x = np.asarray(ds["x"][0, :, :, i], np.float64)
+    yp = np.asarray(ds["y_pred"][0, :, :, i], np.float64)
+    x = np.asarray(ds["x"][0, :, :, i], np.float64) if "x" in ds.variables else np.zeros((0,))
     if x.ndim != 2 or x.shape[0] != yp.shape[0] or yp.shape[0] < 2:
         return False, f"no per-member native input (x shape {x.shape})"
     bo, m1 = box(ds["lat_hres"][:], ds["lon_hres"][:], yp)
@@ -46,54 +67,72 @@ def pairing_test(ds):
     n = len(d)
     hits = int((d.argmin(1) == np.arange(n)).sum())
     diag, off = float(np.diag(d).mean()), float(d[~np.eye(n, dtype=bool)].mean())
-    ok = hits == n and diag < 0.5 * off
+    ok = bool(np.isfinite(d).all()) and hits == n and diag < 0.5 * off
     return ok, f"pairing test msl 5deg: {hits}/{n} own input closest, mean diag {diag:.1f} Pa vs off-diag {off:.1f} Pa"
 
 
+def decide(f):
+    """('HAS'|'COMPETITOR'|'WRITE'|'CONFLICT'|'UNPROVEN', text, attrs to write)."""
+    with netCDF4.Dataset(str(f), "r") as ds:
+        ds.set_auto_mask(False)
+        at = {k: ds.getncattr(k) for k in ds.ncattrs()}
+        if "member_mode" in at:
+            return "HAS", str(at["member_mode"]), {}
+        if "competitor_row" in at:
+            return "COMPETITOR", str(at["competitor_row"])[:60], {}
+        ok, txt = pairing_test(ds)
+    date, lead = f.stem.split("_")[1], int(f.stem.split("_step")[1])
+    src = Path(str(at["source"])) / f"pred_{date}_step{lead:03d}.npz" if "source" in at else None
+    new = {}
+    if "member_rule" in at:
+        new["draw_seed_rule"] = str(at["member_rule"])
+    if src is not None and src.exists():
+        m, seeds = npz_info(src)
+        if m.get("member_mode") != "pf":
+            return "CONFLICT", f"npz {src} member_mode {m.get('member_mode')!r}; {txt}", {}
+        if seeds is None or seeds != rule_seeds(m.get("seed_base", 1234), date, lead, len(seeds)):
+            return "CONFLICT", f"npz {src} seeds do not follow derive_draw_seed; {txt}", {}
+        if not ok:
+            return "CONFLICT", f"npz {src} says pf but {txt}", {}
+        new.update({k: str(m[k]) for k in ("member_rule", "member_store") if m.get(k) is not None})
+        new["member_mode_source"] = f"MI npz attrs {src} (seeds checked) + {txt} (patch_member_mode.py, 16 Dec 2026)"
+    else:
+        if not ok:
+            return "UNPROVEN", txt, {}
+        new["member_rule"] = "draw k paired with the row's native x member k (pairing test)"
+        new["member_mode_source"] = f"{txt}; source npz not readable here (patch_member_mode.py, 16 Dec 2026)"
+    new["member_mode"] = "pf"          # last: it is the skip marker
+    return "WRITE", txt, new
+
+
+def write(f, new):
+    part = f.with_name(f.name + ".part")
+    shutil.copy2(f, part)
+    with netCDF4.Dataset(str(part), "a") as ds:
+        for k, v in new.items():
+            ds.setncattr(k, v)
+    os.replace(part, f)
+
+
 def main():
-    dry = "--dry-run" in sys.argv
-    dirs = [Path(a) for a in sys.argv[1:] if a != "--dry-run"]
-    count = {"npz": 0, "test": 0, "skip_has": 0, "skip_competitor": 0, "unproven": 0}
-    for rows in dirs:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("rows", nargs="+", type=Path)
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    count = {k: 0 for k in ("written", "has", "competitor", "conflict", "unproven", "error")}
+    for rows in a.rows:
+        if not rows.is_dir():
+            raise SystemExit(f"not a directory: {rows}")
         for f in sorted(rows.glob("predictions_*_step*.nc")):
-            with netCDF4.Dataset(str(f), "r" if dry else "a") as ds:
-                ds.set_auto_mask(False)
-                at = set(ds.ncattrs())
-                if "member_mode" in at:
-                    count["skip_has"] += 1
-                    print("HAS", f, ds.getncattr("member_mode"))
-                    continue
-                if "competitor_row" in at:
-                    count["skip_competitor"] += 1
-                    print("COMPETITOR", f)
-                    continue
-                d, lead = f.stem.split("_")[1], f.stem.split("_step")[1]
-                src = Path(ds.getncattr("source")) / f"pred_{d}_step{lead}.npz" if "source" in at else None
-                new = None
-                if src is not None and src.exists():
-                    m = npz_attrs(src)
-                    if m.get("member_mode") == "pf":
-                        new = {k: str(m[k]) for k in ("member_mode", "member_rule", "member_store") if m.get(k) is not None}
-                        new["member_mode_source"] = f"copied from the MI npz attrs {src} (patch_member_mode.py, 16 Dec 2026)"
-                        count["npz"] += 1
-                        print("NPZ", f, new["member_mode"])
-                if new is None:
-                    ok, txt = pairing_test(ds)
-                    if ok:
-                        new = {"member_mode": "pf", "member_rule": "draw k conditioned on input member eefo pf k+1 (k 0-based)",
-                               "member_mode_source": f"{txt} (patch_member_mode.py, 16 Dec 2026; source npz not readable here)"}
-                        count["test"] += 1
-                        print("TEST", f, txt)
-                    else:
-                        count["unproven"] += 1
-                        print("UNPROVEN", f, txt)
-                        continue
-                if "member_rule" in at:
-                    new["draw_seed_rule"] = str(ds.getncattr("member_rule"))
-                if not dry:
-                    for k, v in new.items():
-                        ds.setncattr(k, v)
-    print("PATCH_SUMMARY", json.dumps(count), "dry_run" if dry else "written")
+            try:
+                kind, txt, new = decide(f)
+                if kind == "WRITE" and not a.dry_run:
+                    write(f, new)
+            except Exception as e:  # noqa: BLE001  one bad file must not stop the set
+                kind, txt = "ERROR", f"{type(e).__name__}: {e}"
+            count[{"WRITE": "written"}.get(kind, kind.lower())] += 1
+            print(kind, f, txt, flush=True)
+    print("PATCH_SUMMARY", json.dumps(count), "dry_run" if a.dry_run else "written", flush=True)
 
 
 if __name__ == "__main__":
