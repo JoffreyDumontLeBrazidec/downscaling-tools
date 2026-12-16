@@ -171,3 +171,18 @@ def density_weights(lat, lon, pop_lat=None, pop_lon=None) -> np.ndarray:
     if pop_lat is not None:
         pop_lat, pop_lon = np.asarray(pop_lat), np.asarray(pop_lon)
     return station_density_weights(np.asarray(lat), np.asarray(lon), pop_lat=pop_lat, pop_lon=pop_lon)
+
+
+def density_kernel_sums(lat, lon, pop_lat, pop_lon) -> np.ndarray:
+    """Kernel sums of every station against one population; ``density_weights_from_sums(sums[m])`` then equals
+    ``density_weights(lat[m], lon[m], pop_lat, pop_lon)`` bit for bit, for any subset ``m``."""
+    from eval.tools.obs_crps.obs_crps_compute import station_kernel_sums
+
+    return station_kernel_sums(np.asarray(lat), np.asarray(lon), pop_lat=np.asarray(pop_lat), pop_lon=np.asarray(pop_lon))
+
+
+def density_weights_from_sums(sums) -> np.ndarray:
+    from eval.tools.obs_crps.obs_crps_compute import weights_from_kernel_sums
+
+    return weights_from_kernel_sums(sums)
+

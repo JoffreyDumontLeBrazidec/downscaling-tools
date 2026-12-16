@@ -100,6 +100,58 @@ def unit_xyz(lat, lon) -> np.ndarray:
     )
 
 
+KERNEL_BLOCK = 1000   # stations per pass of the pair maths
+
+
+def _kernel_sums(xyz, pop, neighbours, sc: float) -> np.ndarray:
+    # Every (station, neighbour) pair at once; only the sum per station stays in a loop, so that each sum adds
+    # the same numbers in the same order as before (16 Dec 2026: the per-station loop of small numpy calls was
+    # 77 % of a profiled `obs score`, Atos job 30015063: 2160 calls, 1876 of 2450 s).
+    from itertools import chain
+
+    counts = np.fromiter((len(nb) for nb in neighbours), dtype=np.int64, count=len(xyz))
+    ends = np.cumsum(counts)
+    flat = np.fromiter(chain.from_iterable(neighbours), dtype=np.int64, count=int(ends[-1]) if len(ends) else 0)
+    d = np.linalg.norm(pop[flat] - np.repeat(xyz, counts, axis=0), axis=1)
+    ang = 2.0 * np.arcsin(np.clip(d / 2.0, 0.0, 1.0))
+    k = np.exp(-((ang / sc) ** 2))
+    k[ang > 4.0 * sc] = 0.0
+    kernel_sum = np.empty(len(xyz), dtype=float)
+    start = 0
+    for i, end in enumerate(ends.tolist()):
+        kernel_sum[i] = k[start:end].sum()
+        start = end
+
+    return kernel_sum
+
+
+def station_kernel_sums(lat, lon, scangle: float = 0.75, pop_lat=None, pop_lon=None) -> np.ndarray:
+    """Per station, the sum of the truncated Gaussian kernel over the population (see ``station_density_weights``).
+
+    The sum of one station depends on that station and the population only, never on the other stations asked
+    for. So with a fixed population the sums of every station can be computed once and subset for each region
+    or height class: ``station_density_weights(lat[m], lon[m], pop...)`` equals ``weights_from_kernel_sums(
+    sums[m])`` bit for bit (test_kernel_sums_of_all_stations_give_the_weights_of_any_subset_bit_for_bit).
+    Without a population the stations are their own
+    population and the sums do depend on the subset.
+    """
+    sc = float(scangle) * np.pi / 180.0
+    xyz = unit_xyz(lat, lon)
+    pop = xyz if pop_lat is None else unit_xyz(pop_lat, pop_lon)
+    tree = cKDTree(pop)
+    chord = 2.0 * np.sin(min(4.0 * sc, np.pi) / 2.0)
+    out = np.empty(len(xyz), dtype=float)
+    for a in range(0, len(xyz), KERNEL_BLOCK):   # blocks bound the memory of the pair arrays (dense networks)
+        block = xyz[a:a + KERNEL_BLOCK]
+        out[a:a + KERNEL_BLOCK] = _kernel_sums(block, pop, tree.query_ball_point(block, r=chord), sc)
+    return out
+
+
+def weights_from_kernel_sums(kernel_sum) -> np.ndarray:
+    w = 1.0 / np.asarray(kernel_sum, dtype=float)
+    return w / w.sum()
+
+
 def station_density_weights(lat, lon, scangle: float = 0.75, pop_lat=None, pop_lon=None) -> np.ndarray:
     """Station-density weights, equivalent to ``vtb.geo.station_density_weights``.
 
@@ -116,23 +168,7 @@ def station_density_weights(lat, lon, scangle: float = 0.75, pop_lat=None, pop_l
     observation of the valid time, scored or not; T1 conformity test 26 Nov 2026) instead of the scored ones;
     the weights are still those of the scored stations, normalised over them.
     """
-    sc = float(scangle) * np.pi / 180.0
-    xyz = unit_xyz(lat, lon)
-    pop = xyz if pop_lat is None else unit_xyz(pop_lat, pop_lon)
-    tree = cKDTree(pop)
-    chord = 2.0 * np.sin(min(4.0 * sc, np.pi) / 2.0)
-    neighbours = tree.query_ball_point(xyz, r=chord)
-
-    kernel_sum = np.empty(len(xyz), dtype=float)
-    for i, nb in enumerate(neighbours):
-        d = np.linalg.norm(pop[np.asarray(nb, dtype=int)] - xyz[i], axis=1)
-        ang = 2.0 * np.arcsin(np.clip(d / 2.0, 0.0, 1.0))
-        k = np.exp(-((ang / sc) ** 2))
-        k[ang > 4.0 * sc] = 0.0
-        kernel_sum[i] = k.sum()
-
-    w = 1.0 / kernel_sum
-    return w / w.sum()
+    return weights_from_kernel_sums(station_kernel_sums(lat, lon, scangle, pop_lat, pop_lon))
 
 
 def fair_crps(members: np.ndarray, truth: np.ndarray) -> np.ndarray:

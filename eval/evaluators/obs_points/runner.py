@@ -15,7 +15,8 @@ from eval.shared.precip.sources import is_degenerate_channel
 from eval.discovery.predictions import find_predictions
 from eval.evaluators.obs_points.core.scores import _wmean, ensemble_scores, rank_counts, seeps
 from eval.evaluators.obs_points.core.stations import (
-    StationMatcher, analysis_column, analysis_departure_ok, density_weights, height_masks, limits_of, load_cache,
+    StationMatcher, analysis_column, analysis_departure_ok, density_kernel_sums, density_weights,
+    density_weights_from_sums, height_masks, limits_of, load_cache,
     load_seeps_clim, region_masks, resolve_cache, xyz,
 )
 from eval.evaluators.obs_points.core.summary import DEFAULT_PAIRS, SSR_NOTE, paired, summarise, write_summary_md
@@ -433,6 +434,7 @@ def score_valid(var, fields, obs_v, hres_v, matcher, *, date, lead, cfg, seeps_c
     masks = region_masks(slat, slon, cfg["regions"])
     masks.update(height_masks(dz_abs, cfg["height_classes"]))
     rows, ranks = [], []
+    kernel_sums: dict = {}   # population mask -> station-density kernel sums of every station
     for r in radii:
         ball = None if r == 0 else matcher.discs(idx, r)
         ball_in = ball if input_matcher is None or r == 0 else input_matcher.discs(idx_in, r)
@@ -486,8 +488,15 @@ def score_valid(var, fields, obs_v, hres_v, matcher, *, date, lead, cfg, seeps_c
                     w = None
                     if cfg["weighting"] == "station_density":
                         if pop is not None:
-                            pp = pop[pop_an[k]]
-                            w = density_weights(slat[m], slon[m], pp.lat.to_numpy(), pp.lon.to_numpy())
+                            # one population per row: its kernel sums are computed once for every station and
+                            # subset per region / height class / variant / radius (108 calls per file before,
+                            # 77 % of a profiled run; same weights bit for bit)
+                            key = pop_an[k].tobytes()   # rows that share a population share its sums
+                            if key not in kernel_sums:
+                                pp = pop[pop_an[k]]
+                                kernel_sums[key] = density_kernel_sums(slat, slon, pp.lat.to_numpy(),
+                                                                       pp.lon.to_numpy())
+                            w = density_weights_from_sums(kernel_sums[key][m])
                         else:
                             w = density_weights(slat[m], slon[m])
                     ens = x[:, m] if x.ndim == 2 else x[m][None]
@@ -576,13 +585,28 @@ def resolve_config(eval_config: dict) -> dict:
     }
 
 
-def _grid_digest(matcher) -> str:
-    """Exact identity of the grid a matcher was built on (``same_grid`` is only approximate)."""
+def _grid_identity(matcher) -> dict:
+    """What tells two matcher grids apart exactly (digest, distance limit) and approximately (the coordinates,
+    for the same ``same_grid`` test as the serial loop)."""
     import hashlib
 
     h = hashlib.sha1(np.ascontiguousarray(matcher.lat, dtype=np.float64).tobytes())
     h.update(np.ascontiguousarray(matcher.lon, dtype=np.float64).tobytes())
-    return h.hexdigest()
+    return {"digest": h.hexdigest(), "max_km": getattr(matcher, "max_km", None), "lat": matcher.lat, "lon": matcher.lon}
+
+
+def _serial_would_build_the_same(held: dict | None, first: dict | None) -> bool:
+    """The serial loop arrives at a chunk holding the matcher ``held`` of the dates before; the chunk built its own
+    on ``first``. Same matcher in both when the serial loop holds none or the chunk built none, when the two grids
+    are bit-identical (the serial loop keeps its own, an identical one), or when they are not even close (the
+    serial loop rebuilds on ``first`` too). Not the same in the one remaining case: close but not identical."""
+    if held is None or first is None:
+        return True
+    if held["digest"] == first["digest"]:
+        return held["max_km"] == first["max_km"]
+    close = (held["lat"].size == first["lat"].size and np.allclose(held["lat"], first["lat"])
+             and np.allclose(held["lon"], first["lon"]))   # StationMatcher.same_grid
+    return not close
 
 
 _CTX: dict = {}   # what the scoring of a chunk reads (cfg, obs, hres, seeps_clim); set by run() before any fork
@@ -601,7 +625,11 @@ def _score_chunk(preds) -> dict:
     members = set()
     stations = defaultdict(list)
     matcher = input_matcher = None
-    grids = {"output": set(), "input": set()}   # digest of every grid a station matcher was built on
+    # the grid of the first station matcher this chunk builds while the serial loop could still hold an earlier
+    # one ("first"), and of the matcher it ends with ("last"), per kind: what _merge_chunks needs to know whether
+    # the serial loop, arriving with the matcher of the dates before, would have built the same one
+    grids = {"output": {"first": None, "last": None}, "input": {"first": None, "last": None}}
+    input_reset = False   # the input matcher was dropped at least once in this chunk (a file without native x)
     input_h, input_sources = cfg["input_height_column"], set()
     input_h_how = "config (input_height_column)" if input_h else None
     height_notes = 0   # times the input height column was guessed or changed inside this chunk
@@ -615,6 +643,7 @@ def _score_chunk(preds) -> dict:
         input_sources.add(g["source"])
         if g["lat"] is None:
             input_matcher = None
+            input_reset, grids["input"]["last"] = True, None
             if not cfg["input_height_column"] and input_h_how is None:
                 input_h, input_h_how = "h_o320", "assumed (no native x and no input_height_column)"
                 note_height_guess(log, input_h, input_h_how, obs)
@@ -624,7 +653,9 @@ def _score_chunk(preds) -> dict:
             # alone; the input matcher only gives each kept station its nearest native point (same stations)
             input_matcher = StationMatcher(g["lat"], g["lon"], 0.0)
             input_matcher.max_km = input_max_km(g["lat"], g["lon"], cfg)
-            grids["input"].add(f"{_grid_digest(input_matcher)}|{input_matcher.max_km!r}")
+            grids["input"]["last"] = _grid_identity(input_matcher)
+            if grids["input"]["first"] is None and not input_reset:
+                grids["input"]["first"] = grids["input"]["last"]
             if not cfg["input_height_column"]:
                 guess = input_height_column(g["lat"], g["lon"])
                 if guess != input_h:
@@ -641,7 +672,9 @@ def _score_chunk(preds) -> dict:
             kinds_seen.setdefault(row, set()).add(kind)
         if matcher is None or not matcher.same_grid(lat, lon):
             matcher = StationMatcher(lat, lon, cfg["box_edge_deg"])
-            grids["output"].add(_grid_digest(matcher))
+            grids["output"]["last"] = _grid_identity(matcher)
+            if grids["output"]["first"] is None:
+                grids["output"]["first"] = grids["output"]["last"]
         for v in list(fields):
             if degenerate_input(fields[v]["input"]):
                 degenerate[v].append(p.path.name)
@@ -683,7 +716,7 @@ def _score_chunk(preds) -> dict:
     return dict(rows=rows, ranks=ranks, log=log, files=files, window=window, hres_pool=hres_pool, members=members,
                 stations=dict(stations), input_sources=input_sources, degenerate=dict(degenerate),
                 constructions=constructions, kinds_seen=kinds_seen, input_h=input_h, input_h_how=input_h_how,
-                grids=grids, height_notes=height_notes, height_note_first=bool(log) and "height correction uses" in log[0])
+                grids=grids, input_reset=input_reset, height_notes=height_notes, height_note_first=bool(log) and "height correction uses" in log[0])
 
 
 NO_TRUTH_NOTE = "NOTE the files carry no truth (no y): model and input rows only"
@@ -703,6 +736,26 @@ def _date_chunks(preds) -> list | None:
     return chunks
 
 
+def _check_grids_in_order(parts) -> list:
+    """Consume the parts in date order; mark each with ``grids_join`` (the serial loop, arriving with the matchers
+    of the parts before, would hold the same ones) and drop its grid coordinates at once. The coordinates of a
+    global 9 km grid are 100 MB per part: only the previous part's are kept, never all of them."""
+    held = {"output": None, "input": None}
+    done = []
+    for q in parts:
+        ok = True
+        for kind in ("output", "input"):
+            g = q["grids"][kind]
+            ok = ok and _serial_would_build_the_same(held[kind], g["first"])
+            if kind == "output":
+                held[kind] = g["last"] or held[kind]
+            else:   # a part that ended on a file without native x leaves the serial loop with no input matcher
+                held[kind] = g["last"] if (g["last"] or q["input_reset"]) else held[kind]
+        q["grids_join"], q["grids"] = ok, None
+        done.append(q)
+    return done
+
+
 def _merge_chunks(parts: list[dict]) -> dict | None:
     """The parts of ``_score_chunk`` joined in order, equal to one serial call; None when equality is not certain.
 
@@ -711,7 +764,8 @@ def _merge_chunks(parts: list[dict]) -> dict | None:
     reproduced by keeping the note's first occurrence. The second is reproduced only in the plain case, where
     every part ends on the same column and wrote its note, if any, as its first log line; any other case
     (mixed grids in one folder) returns None and ``run`` scores serially. A third is the station matcher, kept
-    from file to file while the grids are close: parts are joined only when their grids are bit-identical.
+    from file to file while the grids are close: parts are joined unless a part's grid is close to, but not
+    identical with, the grid the serial loop would arrive with (``_serial_would_build_the_same``).
     """
     first = parts[0]
     if any((q["input_h"], q["input_h_how"]) != (first["input_h"], first["input_h_how"]) for q in parts):
@@ -721,11 +775,9 @@ def _merge_chunks(parts: list[dict]) -> dict | None:
     if len({q["height_notes"] for q in parts}) > 1:
         return None
     # the serial loop keeps a station matcher while the next grid is CLOSE to its own (same_grid, np.allclose), so
-    # a part that built its matcher on a slightly different grid could match other points: join only when every
-    # matcher of every part was built on bit-identical coordinates
-    if len(set().union(*(q["grids"]["output"] for q in parts))) > 1:
-        return None
-    if len(set().union(*(q["grids"]["input"] for q in parts))) > 1:
+    # a part that built its matcher on a slightly different grid could match other points. A grid that is not even
+    # close (another box per start date, as in the S24 paper folders) is rebuilt by the serial loop as well: fine.
+    if not all(q["grids_join"] for q in parts):
         return None
     out = dict(rows=[], ranks=[], log=[], files=[], window=[], hres_pool={}, members=set(), stations=defaultdict(list),
                input_sources=set(), degenerate=defaultdict(list), constructions=set(), kinds_seen={},
@@ -800,7 +852,7 @@ def _score_all(preds, workers) -> dict:
 
     try:
         with ProcessPoolExecutor(max_workers=n, mp_context=mp.get_context("fork")) as pool:
-            parts = list(pool.map(_score_chunk, chunks))
+            parts = _check_grids_in_order(pool.map(_score_chunk, chunks))
     except BrokenProcessPool as exc:
         raise RuntimeError(f"obs_points: a scoring process died (most often out of memory: {n} processes each hold "
                            "one file's fields); ask for more memory or lower `workers`") from exc
@@ -812,7 +864,7 @@ def _score_all(preds, workers) -> dict:
         return _score_chunk(preds)
     merged = _merge_chunks(parts)
     if merged is None:
-        LOG.warning("obs_points: the files do not share one input grid or height column, so the parts cannot be "
+        LOG.warning("obs_points: the files change grid slightly or change input height column, so the parts cannot be "
                     "joined with certainty; scoring again serially")
         return _score_chunk(preds)
     return merged
