@@ -230,7 +230,8 @@ def test_run_gptosp_passes_explicit_truncation(tmp_path: Path) -> None:
     command = mock_run.call_args.args[0]
     assert command[:3] == ["bash", "--login", "-c"]
     script = command[3] if len(command) > 3 else command[2]
-    assert "gptosp.ser -T 1279 -g" in script
+    assert "export GPTOSP_TRUNCATION=1279" in script
+    assert 'gptosp.ser -T "$GPTOSP_TRUNCATION" -g' in script
     assert "gptosp.ser -l" not in script
     assert mock_verify.call_args.kwargs["truncation"] == 1279
 
@@ -513,3 +514,114 @@ def test_native_input_key_includes_the_input(tmp_path: Path) -> None:
             d / "predictions_20230829_step024.nc")
         fps.append(runner._input_fingerprint(d, "x", {"prepml": {"input": {"class": "od", "stream": "eefh"}}}))
     assert fps[0] == fps[1] != fps[2] and "stream=eefh" in fps[0]
+
+
+# --- Parallel stage 2 against a fake gptosp.ser --------------------------------
+
+_FAKE_GPTOSP = """#!/bin/bash
+# Fake gptosp.ser: output = truncation line + input bytes; also drops a scratch
+# file in the working directory, as Fortran programs may do.
+set -eu
+while getopts "T:g:S:" opt; do
+  case $opt in T) t=$OPTARG ;; g) g=$OPTARG ;; S) s=$OPTARG ;; esac
+done
+case "$(basename "$g")" in bad*) echo "boom" >&2; exit 3 ;; esac
+echo scratch > fort.99
+sleep "${FAKE_GPTOSP_SLEEP:-0}"
+{ echo "T$t"; cat "$g"; } > "$s"
+"""
+
+
+def _fake_gptosp_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "gptosp.ser"
+    fake.write_text(_FAKE_GPTOSP)
+    fake.chmod(0o755)
+    monkeypatch.setattr(
+        runner, "render_module_block", lambda name: f'export PATH="{bin_dir}:$PATH"'
+    )
+
+
+def _stage_fake_gribs(grb_dir: Path, names: list[str]) -> None:
+    (grb_dir / "2t_sfc").mkdir(parents=True)
+    for name in names:
+        (grb_dir / "2t_sfc" / f"{name}.grb").write_bytes(name.encode() * 100)
+
+
+def _run_fake(tmp_path: Path, out: str, workers: int, monkeypatch) -> Path:
+    monkeypatch.setenv("SPECTRA_GPTOSP_WORKERS", str(workers))
+    sh_dir = tmp_path / out
+    with patch.object(runner, "_verify_truncation"):
+        runner._run_gptosp(
+            grb_dir=tmp_path / "grb", sh_dir=sh_dir, weather_states=["2t"], truncation=1279
+        )
+    return sh_dir
+
+
+def test_parallel_gptosp_outputs_match_serial(tmp_path: Path, monkeypatch) -> None:
+    import time
+
+    _fake_gptosp_env(tmp_path, monkeypatch)
+    names = [f"m{i}_20230826_24" for i in range(8)]
+    _stage_fake_gribs(tmp_path / "grb", names)
+    monkeypatch.setenv("FAKE_GPTOSP_SLEEP", "0.5")
+
+    t0 = time.monotonic()
+    serial = _run_fake(tmp_path, "sh_serial", 1, monkeypatch)
+    t_serial = time.monotonic() - t0
+    t0 = time.monotonic()
+    parallel = _run_fake(tmp_path, "sh_parallel", 8, monkeypatch)
+    t_parallel = time.monotonic() - t0
+
+    files_s = sorted(p.name for p in (serial / "2t_sfc").iterdir())
+    files_p = sorted(p.name for p in (parallel / "2t_sfc").iterdir())
+    assert files_s == files_p == sorted(f"{n}.grb_sh" for n in names)
+    for name in files_s:
+        assert (serial / "2t_sfc" / name).read_bytes() == (parallel / "2t_sfc" / name).read_bytes()
+    assert t_parallel < t_serial / 2
+    # Scratch files land in a per-transform directory, not in the caller's cwd.
+    assert not (Path.cwd() / "fort.99").exists()
+
+
+def test_parallel_gptosp_resumes_and_skips_done_files(tmp_path: Path, monkeypatch) -> None:
+    _fake_gptosp_env(tmp_path, monkeypatch)
+    _stage_fake_gribs(tmp_path / "grb", ["a", "b"])
+    done = tmp_path / "sh" / "2t_sfc"
+    done.mkdir(parents=True)
+    (done / "a.grb_sh").write_text("kept")
+    (done / "b.grb_sh.part").write_text("truncated by a killed job")
+
+    _run_fake(tmp_path, "sh", 2, monkeypatch)
+
+    assert (done / "a.grb_sh").read_text() == "kept"
+    assert (done / "b.grb_sh").read_bytes().startswith(b"T1279\nb")
+    assert not (done / "b.grb_sh.part").exists()
+
+
+def test_parallel_gptosp_one_failure_fails_stage_but_keeps_others(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import subprocess
+
+    _fake_gptosp_env(tmp_path, monkeypatch)
+    _stage_fake_gribs(tmp_path / "grb", ["a", "bad", "c"])
+
+    with pytest.raises(subprocess.CalledProcessError):
+        _run_fake(tmp_path, "sh", 3, monkeypatch)
+
+    out = tmp_path / "sh" / "2t_sfc"
+    assert sorted(p.name for p in out.iterdir()) == ["a.grb_sh", "c.grb_sh"]
+
+
+@pytest.mark.parametrize("raw", ["0", "-2", "four"])
+def test_gptosp_workers_rejects_bad_override(raw: str, monkeypatch) -> None:
+    monkeypatch.setenv("SPECTRA_GPTOSP_WORKERS", raw)
+    with pytest.raises(ValueError, match="positive integer"):
+        runner._gptosp_workers()
+
+
+def test_gptosp_workers_defaults_to_one(monkeypatch) -> None:
+    """gptosp.ser is multithreaded; file-level parallelism is opt-in only."""
+    monkeypatch.delenv("SPECTRA_GPTOSP_WORKERS", raising=False)
+    assert runner._gptosp_workers() == 1
