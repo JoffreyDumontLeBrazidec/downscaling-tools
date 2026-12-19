@@ -338,7 +338,7 @@ def _evaluator_outcome(out_dir: Path, name: str, *, since: datetime) -> str:
     except (KeyError, ValueError, TypeError):
         fresh = False
     if not fresh:
-        return "not run (retired or unknown evaluator: no status written)"
+        return "not run? no status entry from this call (retired or unknown evaluator, or status.json not writable)"
     state, detail = entry.get("status"), entry.get("detail", "")
     if state == "ran":
         return "ran"

@@ -74,10 +74,10 @@ def run(args: argparse.Namespace) -> dict:
     # item 4: a wrong --cases or --obs used to exit after the files were already changed)
     runs, obs, tc = _kv(args.run, "run"), _kv(args.obs, "obs"), _kv(args.tc, "tc")
     cases = load_case_list(args.cases)
-    for label, d in runs.items():
-        if not d.is_dir():
-            raise SystemExit(f"eval.cli suite: --run {label}={d}: no such folder")
     if args.attach_target:
+        for label, d in runs.items():
+            if not d.is_dir():
+                raise SystemExit(f"eval.cli suite: --run {label}={d}: no such folder")
         from eval.suite.target import attach_target, check_attach_target
 
         plans = {label: check_attach_target(d, args.attach_target) for label, d in runs.items()}

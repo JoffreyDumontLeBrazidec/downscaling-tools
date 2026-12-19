@@ -31,12 +31,18 @@ READ_KEY = "suite_read_key.json"
 
 
 def _spectra_read_key(run_dir: Path, cfg: dict, step: int) -> dict:
-    """What a cached spectra read under work/spectra depends on: the predictions folder, the read settings and the
-    files at the step (name, size, mtime). A suite rerun reuses a bins.csv only when this key is unchanged; before
+    """What a cached spectra read under work/spectra depends on: the predictions folder, the read settings, the
+    files at the step (name, size, mtime), $EVAL_BOX_EDGE_DEG and the code commit. A suite rerun reuses a bins.csv only when this key is unchanged; before
     19 Dec 2026 it reused any bins.csv under the same label (Codex review 1, usability item 1)."""
+    import os
+
+    from eval.evaluators.box_spectra.runner import _git_commit
+    from eval.shared.edge_strip import EDGE_DEG_ENV
+
     files = sorted(p for (_, s), p in prediction_index(run_dir).items() if s == step)
     return {"predictions_dir": str(Path(run_dir).resolve()), "config": json.loads(json.dumps(cfg, default=str)),
-            "files": [[p.name, p.stat().st_size, p.stat().st_mtime_ns] for p in files]}
+            "files": [[p.name, p.stat().st_size, p.stat().st_mtime_ns] for p in files],
+            "edge_deg_env": os.environ.get(EDGE_DEG_ENV), "code": _git_commit()}
 
 
 def _read_key_matches(res: Path, key: dict) -> bool:

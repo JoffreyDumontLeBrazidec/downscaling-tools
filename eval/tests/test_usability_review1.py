@@ -159,7 +159,7 @@ def test_judge_reports_reused_and_skipped_evaluators(tmp_path, monkeypatch):
         elif name == "texture":
             _status(out_dir, name, "skipped")                             # .complete present: reused
         elif name == "wind_extremes":
-            _status(out_dir, name, "skipped", detail="box-edge artefact in the predictions")
+            _status(out_dir, name, "skipped", detail="it needs a host with the cache")   # host mismatch
         elif name == "box_spectra":
             raise RuntimeError("Evaluator failure(s):\n- box_spectra.run: boom")
         # shape: retired / unknown, nothing written
@@ -169,9 +169,23 @@ def test_judge_reports_reused_and_skipped_evaluators(tmp_path, monkeypatch):
                               out, "R", overwrite=False)
     assert st["probabilistic"] == "ran"
     assert st["texture"].startswith("reused (complete result of 2026-12-01 10:00 UTC")
-    assert st["wind_extremes"] == "skipped: box-edge artefact in the predictions"
+    assert st["wind_extremes"] == "skipped: it needs a host with the cache"
     assert st["box_spectra"] == "failed: box_spectra.run: boom"
     assert st["shape"].startswith("not run")
+
+
+def test_a_declared_evaluator_skipped_for_the_edge_artefact_keeps_its_reason(tmp_path, monkeypatch):
+    """The real _run_evaluators: an edge skip of a declared evaluator becomes a failure that names the reason."""
+    import eval.cli.evaluate as evaluate
+
+    monkeypatch.setattr(evaluate, "_edge_artefact_gate", lambda p, o: {"artefact": True, "detail": "ring at 2 deg"})
+    monkeypatch.delenv("EVAL_ALLOW_EDGE_ARTEFACT", raising=False)
+    lane = {"wind_extremes": {"box_edge_deg": 0}}
+    out = tmp_path / "arm"
+    st = judge.run_evaluators(tmp_path, lane, ["wind_extremes"], out, "R", overwrite=False)
+    assert st["wind_extremes"].startswith("failed: wind_extremes: declared but produced no output (box-edge artefact")
+    entry = json.loads((out / "evaluators" / "status.json").read_text())["wind_extremes"]
+    assert "ring at 2 deg" in entry["detail"]
 
 
 # ------------------------------------------------------------------ 4 suite: --attach-target after the checks
@@ -217,6 +231,26 @@ def test_attach_target_writes_nothing_when_one_truth_file_does_not_fit(tmp_path)
     with pytest.raises(ValueError, match="no prediction file was changed"):
         attach_target(run, truth)
     assert not any(_has_y(p) for p in run.glob("predictions_*.nc"))
+    import xarray as xr
+
+    xr.Dataset({"y": (("grid_point",), y[:, 0])}).to_netcdf(truth / "truth_2024090300.nc")  # 1-D y, no states
+    with pytest.raises(ValueError, match="no prediction file was changed"):
+        attach_target(run, truth)
+    assert not any(_has_y(p) for p in run.glob("predictions_*.nc"))
+
+
+def test_attach_target_leaves_files_with_y_untouched(tmp_path):
+    from eval.suite.target import attach_target
+
+    run, _, states, y = _pred_without_y(tmp_path, "20240901", 24, 24)
+    truth = tmp_path / "truth"
+    _truth(truth, "20240901", 24, y, states)
+    assert attach_target(run, truth) == {"written": 1, "missing_truth": 0, "already": 0}
+    p = run / "predictions_20240901_step024.nc"
+    before = p.stat().st_mtime_ns
+    time.sleep(0.05)
+    assert attach_target(run, truth) == {"written": 0, "missing_truth": 0, "already": 1}
+    assert p.stat().st_mtime_ns == before                                  # the spectra read key stays valid
 
 
 def test_suite_checks_its_arguments_before_attach_target_writes(tmp_path):
@@ -228,7 +262,7 @@ def test_suite_checks_its_arguments_before_attach_target_writes(tmp_path):
     with pytest.raises(SystemExit, match="no case list"):
         main(["suite", "--cases", "no_such_list", "--run", f"A={run}", "--attach-target", str(truth),
               "--out", str(tmp_path / "out")])
-    with pytest.raises(SystemExit, match="no such folder"):
+    with pytest.raises(SystemExit, match="no such folder"):   # checked only with --attach-target
         main(["suite", "--cases", "o1280_global", "--run", f"A={run}", "--run", f"B={tmp_path / 'typo'}",
               "--attach-target", str(truth), "--out", str(tmp_path / "out")])
     assert not _has_y(run / "predictions_20240901_step024.nc")

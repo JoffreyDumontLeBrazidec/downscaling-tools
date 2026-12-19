@@ -46,21 +46,30 @@ def check_attach_target(run_dir: Path, truth_dir: Path) -> list[tuple]:
         tf = Path(truth_dir) / f"truth_{valid:%Y%m%d%H}.nc"
         if tf.exists():
             with netCDF4.Dataset(str(tf)) as t:
-                nt = t["y"].shape[0]
-            if nt != n:
-                raise ValueError(f"{tf}: {nt} points, {path.name} has {n}; no prediction file was changed")
+                shape = t["y"].shape if "y" in t.variables else None
+                t_states = _states(t["weather_state"]) if "weather_state" in t.variables else None
+            if shape is None or len(shape) != 2 or t_states is None or shape[1] != len(t_states):
+                raise ValueError(f"{tf}: wants y(grid_point, weather_state) and weather_state names, has y "
+                                 f"{shape} and {'no' if t_states is None else len(t_states)} names; no prediction "
+                                 "file was changed")
+            if shape[0] != n:
+                raise ValueError(f"{tf}: {shape[0]} points, {path.name} has {n}; no prediction file was changed")
         plan.append((path, hdim, states, tf))
     return plan
 
 
 def attach_target(run_dir: Path, truth_dir: Path, plan: list[tuple] | None = None) -> dict:
-    """Append y to every prediction file of run_dir that has none. Returns counts. Checks every file first."""
+    """Append y to every prediction file of run_dir that has none. Returns counts. Shape, point count and state
+    names of every truth file are checked before the first write."""
     import netCDF4
 
     if plan is None:
         plan = check_attach_target(run_dir, truth_dir)
     done = {"written": 0, "missing_truth": 0, "already": 0}
     for path, hdim, states, tf in plan:
+        if hdim is None:   # already carries y: never reopened in "a" mode, which changes its mtime
+            done["already"] += 1
+            continue
         with netCDF4.Dataset(str(path), "a") as d:
             if "y" in d.variables:
                 done["already"] += 1
