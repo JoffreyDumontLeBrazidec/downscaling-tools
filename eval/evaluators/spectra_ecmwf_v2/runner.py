@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import socket
 import subprocess
@@ -791,6 +792,30 @@ def _verify_truncation(sh_dir: Path, param_dirs: list[str], *, truncation: int) 
     LOG.info("spectra_ecmwf: verified T%d on %d harmonics files", truncation, checked)
 
 
+def _gptosp_workers() -> int:
+    """How many gptosp.ser processes stage 2 runs at once.
+
+    gptosp.ser is serial, and the files are independent, so the CPUs the job was
+    given are used one transform each.  SPECTRA_GPTOSP_WORKERS overrides it, for
+    example to cap memory on a large grid; 1 restores the serial loop.
+    """
+    raw = os.environ.get("SPECTRA_GPTOSP_WORKERS", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError:
+            value = 0
+        if value < 1:
+            raise ValueError(
+                f"SPECTRA_GPTOSP_WORKERS must be a positive integer, got {raw!r}"
+            )
+        return value
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except AttributeError:  # not Linux
+        return max(1, os.cpu_count() or 1)
+
+
 def _run_gptosp(
     *, grb_dir: Path, sh_dir: Path, weather_states: list[str], truncation: int
 ) -> None:
@@ -803,6 +828,14 @@ def _run_gptosp(
     -l is deliberately not passed: it only selects the derivation rule used when
     -T is absent, and both of its options are wrong for an octahedral grid.
 
+    The transforms are independent, so they run in parallel (xargs -P, one
+    gptosp.ser per CPU, see _gptosp_workers).  Each runs in its own scratch
+    working directory and writes ``<name>.grb_sh.part``, renamed to
+    ``<name>.grb_sh`` only on success, so a killed job leaves no truncated
+    harmonics file for the resume check to accept.  One failed transform does not
+    stop the others; the stage fails at the end, and a resubmission redoes only
+    the missing files.
+
     gptosp.ser has a ~128-char path limit (Fortran CHARACTER buffer).
     We work around this by creating a short /tmp symlink to sh_dir and
     writing output there.
@@ -812,6 +845,9 @@ def _run_gptosp(
         for ws in weather_states
         if ws in _WEATHER_STATE_TO_DIR
     ]
+    sh_dir.mkdir(parents=True, exist_ok=True)
+    workers = _gptosp_workers()
+    LOG.info("spectra_ecmwf: gptosp with %d parallel workers", workers)
 
     lines = [
         "set -euo pipefail",
@@ -823,20 +859,45 @@ def _run_gptosp(
         'SHORT_TMP="$(mktemp -d)"',
         f'ln -s "{grb_dir}" "$SHORT_TMP/g"',
         f'ln -s "{sh_dir}" "$SHORT_TMP/s"',
+        f"export GPTOSP_TRUNCATION={truncation}",
+        # One transform.  Runs in a child bash started by xargs, so it carries
+        # no set -e and reports its own failure.
+        "gptosp_one() {",
+        '  local grb_file="$1" sh_out="$2" work rc',
+        '  [[ -f "$sh_out" ]] && [[ -s "$sh_out" ]] && return 0',
+        '  echo "[gptosp] $(basename "$grb_file")"',
+        '  work="$(mktemp -d)"',
+        '  rm -f "$sh_out.part"',
+        '  ( cd "$work" && gptosp.ser -T "$GPTOSP_TRUNCATION" -g "$grb_file" -S "$sh_out.part" )',
+        "  rc=$?",
+        '  rm -rf "$work"',
+        '  if [[ $rc -ne 0 ]] || [[ ! -s "$sh_out.part" ]]; then',
+        '    echo "[gptosp] FAILED rc=$rc $(basename "$grb_file")" >&2',
+        '    rm -f "$sh_out.part"',
+        "    return 1",
+        "  fi",
+        '  mv -f "$sh_out.part" "$sh_out"',
+        "}",
+        "export -f gptosp_one",
+        "pairs() {",
     ]
     for pd in param_dirs:
         lines += [
-            f'mkdir -p "$SHORT_TMP/s/{pd}"',
-            f'for grb_file in "$SHORT_TMP/g/{pd}"/*.grb; do',
-            '  [[ -f "$grb_file" ]] || continue',
-            '  grb_base="$(basename "$grb_file")"',
-            f'  sh_out="$SHORT_TMP/s/{pd}/${{grb_base}}_sh"',
-            '  [[ -f "$sh_out" ]] && [[ -s "$sh_out" ]] && continue',
-            '  echo "[gptosp] $grb_base"',
-            f'  gptosp.ser -T {truncation} -g "$grb_file" -S "$sh_out"',
-            'done',
+            f'  mkdir -p "$SHORT_TMP/s/{pd}"',
+            f'  for grb_file in "$SHORT_TMP/g/{pd}"/*.grb; do',
+            '    [[ -f "$grb_file" ]] || continue',
+            f'    printf \'%s\\0%s\\0\' "$grb_file" "$SHORT_TMP/s/{pd}/$(basename "$grb_file")_sh"',
+            "  done",
         ]
-    lines += ['rm "$SHORT_TMP/g" "$SHORT_TMP/s"', 'rmdir "$SHORT_TMP"']
+    lines += [
+        "  :",
+        "}",
+        "status=0",
+        f"pairs | xargs -0 -r -n 2 -P {workers} bash -c 'gptosp_one \"$1\" \"$2\"' _ || status=$?",
+        'rm "$SHORT_TMP/g" "$SHORT_TMP/s"',
+        'rmdir "$SHORT_TMP"',
+        'if [[ $status -ne 0 ]]; then echo "[gptosp] stage failed (xargs status $status)" >&2; exit 1; fi',
+    ]
 
     subprocess.run(
         ["bash", "--login", "-c", "\n".join(lines)],
