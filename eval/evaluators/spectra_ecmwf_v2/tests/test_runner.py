@@ -621,6 +621,7 @@ def test_gptosp_workers_rejects_bad_override(raw: str, monkeypatch) -> None:
         runner._gptosp_workers()
 
 
-def test_gptosp_workers_defaults_to_available_cpus(monkeypatch) -> None:
+def test_gptosp_workers_defaults_to_one(monkeypatch) -> None:
+    """gptosp.ser is multithreaded; file-level parallelism is opt-in only."""
     monkeypatch.delenv("SPECTRA_GPTOSP_WORKERS", raising=False)
-    assert runner._gptosp_workers() >= 1
+    assert runner._gptosp_workers() == 1

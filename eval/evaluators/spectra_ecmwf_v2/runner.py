@@ -793,27 +793,28 @@ def _verify_truncation(sh_dir: Path, param_dirs: list[str], *, truncation: int) 
 
 
 def _gptosp_workers() -> int:
-    """How many gptosp.ser processes stage 2 runs at once.
+    """How many gptosp.ser processes stage 2 runs at once (default 1).
 
-    gptosp.ser is serial, and the files are independent, so the CPUs the job was
-    given are used one transform each.  SPECTRA_GPTOSP_WORKERS overrides it, for
-    example to cap memory on a large grid; 1 restores the serial loop.
+    gptosp.ser is NOT serial despite its name: it runs on ecTrans and its
+    threads already use the CPUs of the job.  Measured on AC 19 Dec 2026 (job
+    30898769, 8 CPUs, 8 files at T1279): one worker took 299 s at 742 % CPU,
+    eight workers 264 s (1.13x), and each process peaks at ~15 GB, so eight at
+    once need ~120 GB at T1279 and more at T2559.  The default therefore stays
+    one file at a time; SPECTRA_GPTOSP_WORKERS=N runs N at once for whoever has
+    measured memory and gain on their grid.
     """
     raw = os.environ.get("SPECTRA_GPTOSP_WORKERS", "").strip()
-    if raw:
-        try:
-            value = int(raw)
-        except ValueError:
-            value = 0
-        if value < 1:
-            raise ValueError(
-                f"SPECTRA_GPTOSP_WORKERS must be a positive integer, got {raw!r}"
-            )
-        return value
+    if not raw:
+        return 1
     try:
-        return max(1, len(os.sched_getaffinity(0)))
-    except AttributeError:  # not Linux
-        return max(1, os.cpu_count() or 1)
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise ValueError(
+            f"SPECTRA_GPTOSP_WORKERS must be a positive integer, got {raw!r}"
+        )
+    return value
 
 
 def _run_gptosp(
@@ -828,8 +829,8 @@ def _run_gptosp(
     -l is deliberately not passed: it only selects the derivation rule used when
     -T is absent, and both of its options are wrong for an octahedral grid.
 
-    The transforms are independent, so they run in parallel (xargs -P, one
-    gptosp.ser per CPU, see _gptosp_workers).  Each runs in its own scratch
+    Files go through xargs; one at a time by default (gptosp.ser is already
+    multithreaded, see _gptosp_workers).  Each runs in its own scratch
     working directory and writes ``<name>.grb_sh.part``, renamed to
     ``<name>.grb_sh`` only on success, so a killed job leaves no truncated
     harmonics file for the resume check to accept.  One failed transform does not
