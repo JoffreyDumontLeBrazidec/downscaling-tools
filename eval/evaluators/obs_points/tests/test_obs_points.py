@@ -944,6 +944,28 @@ def test_member_sample_reads_a_subset(tmp_path):
         assert not members_differ(member_sample(d["y_members"], 10000, n_sample=500))
 
 
+def test_member_sample_reads_runs_of_points_that_see_a_regional_difference(tmp_path):
+    """member_sample reads 64 runs of consecutive points spread over the grid (a few reads, not one per point):
+    same shape as asked, and a difference over 3 % of the grid, anywhere, is seen."""
+    from eval.evaluators.obs_points.runner import member_sample
+    from eval.shared.provenance import members_differ
+
+    n = 20000
+    with nc.Dataset(str(tmp_path / "f.nc"), "w") as d:
+        d.createDimension("sample", 1); d.createDimension("ensemble_member", 3)
+        d.createDimension("grid_point_hres", n); d.createDimension("weather_state", 2)
+        v = d.createVariable("x", "f4", ("sample", "ensemble_member", "grid_point_hres", "weather_state"))
+        for lo in (0, 7000, n - 600):
+            a = np.zeros((1, 3, n, 2), np.float32); a[0, 2, lo:lo + 600, 0] = 1.0
+            v[:] = a
+            s = member_sample(v, n)
+            assert s.shape == (3, 4096, 2) and members_differ(s)
+        v[:] = np.arange(n, dtype=np.float32)[None, None, :, None] * np.ones((1, 3, 1, 2), np.float32)
+        s = member_sample(v, n, n_sample=100, n_blocks=10)
+        assert s.shape == (3, 100, 2) and not members_differ(s)
+        assert np.array_equal(s[0, :10, 0], np.arange(10)) and s[0, -1, 0] == n - 1
+
+
 def test_compare_unit_follows_tp_obs_var(tmp_path):
     """obs compare labels tp with the runs' window (mm / 6 h for tp6)."""
     from eval.evaluators.obs_points.core.summary import write_compare_md
