@@ -27,6 +27,31 @@ FITTED_RANGE = ("2t", "msl", "t_850", "z_500")
 PAGES = ("spectra", "tc_members", "rain_members", "areas", "zooms", "scores", "stills", "tp_dist", "tc_dist")
 
 
+READ_KEY = "suite_read_key.json"
+
+
+def _spectra_read_key(run_dir: Path, cfg: dict, step: int) -> dict:
+    """What a cached spectra read under work/spectra depends on: the predictions folder, the read settings, the
+    files at the step (name, size, mtime), $EVAL_BOX_EDGE_DEG and the code commit. A suite rerun reuses a bins.csv only when this key is unchanged; before
+    19 Dec 2026 it reused any bins.csv under the same label (Codex review 1, usability item 1)."""
+    import os
+
+    from eval.evaluators.box_spectra.runner import _git_commit
+    from eval.shared.edge_strip import EDGE_DEG_ENV
+
+    files = sorted(p for (_, s), p in prediction_index(run_dir).items() if s == step)
+    return {"predictions_dir": str(Path(run_dir).resolve()), "config": json.loads(json.dumps(cfg, default=str)),
+            "files": [[p.name, p.stat().st_size, p.stat().st_mtime_ns] for p in files],
+            "edge_deg_env": os.environ.get(EDGE_DEG_ENV), "code": _git_commit()}
+
+
+def _read_key_matches(res: Path, key: dict) -> bool:
+    try:
+        return json.loads((res / READ_KEY).read_text()) == key
+    except (OSError, ValueError):
+        return False
+
+
 def _zoom(runs: dict[str, Path], case, date: str, out: Path, *, members: str | None, cols: int = 5,
           cells: bool = False) -> list[Path]:
     """zoom_maps of every source (member grids, or member 1 alone with members=None); [input, target, model...]."""
@@ -157,7 +182,7 @@ def build_suite(runs: dict[str, Path], cases: CaseList, out: Path, *, obs: dict[
                 paths, note = fn()
             record["pages"].append({"page": num, "title": title, "files": [str(p) for p in paths], "note": note})
             LOG.info("suite page %s done: %s", num, note)
-        except Exception as exc:  # one page failing must not lose the others
+        except (Exception, SystemExit) as exc:  # one page failing must not lose the others (resolve_date exits)
             LOG.error("suite page %s failed: %s", num, exc)
             record["pages"].append({"page": num, "title": title, "files": [], "note": f"SKIPPED: {exc}",
                                     "trace": traceback.format_exc(limit=3)})
@@ -176,7 +201,13 @@ def build_suite(runs: dict[str, Path], cases: CaseList, out: Path, *, obs: dict[
                 cfg = {"steps": [step], "variables": list(cases.spectra_variables), "box": cases.spectra_box,
                        "res_deg": res_deg}
                 res = work / "spectra" / f"{k}_L{step:03d}{'_fine' if fine_res else ''}"
-                reads[k] = res if (res / "bins.csv").exists() else box_run(d, {}, cfg, output_dir=res, run_label=k)
+                key = _spectra_read_key(d, cfg, step)
+                if (res / "bins.csv").exists() and _read_key_matches(res, key):
+                    reads[k] = res
+                else:
+                    (res / READ_KEY).unlink(missing_ok=True)  # a crash in box_run must not leave an old key behind
+                    reads[k] = box_run(d, {}, cfg, output_dir=res, run_label=k)
+                    (res / READ_KEY).write_text(json.dumps(key, indent=1, sort_keys=True) + "\n")
             num = "01" if step == cases.spectra_steps[0] else "02"
             stem = out / (f"{num}b_spectra_fine_L{step:03d}" if fine_res else f"{num}_spectra_L{step:03d}")
             files = spectra_page(reads, stem, step=step, box=cases.spectra_box,

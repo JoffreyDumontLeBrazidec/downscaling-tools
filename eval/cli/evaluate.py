@@ -243,6 +243,7 @@ def _run_evaluators(
     """Run selected evaluators on existing predictions. Returns list of evaluators that ran."""
     evaluators_run: list[str] = []
     failures: list[str] = []
+    skip_detail: dict[str, str] = {}   # why an evaluator was skipped, kept for the declared-but-missing line below
     edge = {"artefact": False} if plot_only else _edge_artefact_gate(predictions_dir, output_dir)
 
     from eval.shared import timing
@@ -265,12 +266,14 @@ def _run_evaluators(
                       "edge strip out. Set EVAL_ALLOW_EDGE_ARTEFACT=1 to run it anyway (docs ablation note s21).")
             LOG.warning("Skipping evaluator '%s': %s", name, detail)
             _write_evaluator_status(output_dir, name, "skipped", detail=detail)
+            skip_detail[name] = detail
             continue
 
         mismatch = _host_mismatch(name)
         if mismatch:
             LOG.warning("Skipping evaluator '%s': %s", name, mismatch)
             _write_evaluator_status(output_dir, name, "skipped", detail=mismatch)
+            skip_detail[name] = mismatch
             continue
 
         # Import evaluator module
@@ -424,8 +427,9 @@ def _run_evaluators(
         LOG.error(
             "Declared evaluator '%s' produced no output (skipped or never ran).", e
         )
-        _write_evaluator_status(output_dir, e, "skipped")
-        failures.append(f"{e}: declared but produced no output")
+        why = skip_detail.get(e, "")
+        _write_evaluator_status(output_dir, e, "skipped", detail=why)
+        failures.append(f"{e}: declared but produced no output" + (f" ({why})" if why else ""))
 
     if failures:
         failure_lines = "\n".join(f"- {failure}" for failure in failures)

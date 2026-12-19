@@ -27,6 +27,9 @@ FEW_UNITS = 10
 def to_wide(df, row_col: str, value_col: str, keys: Sequence[str]):
     """A long table (one line per case and row) as one column per row, indexed by the case keys. Duplicate
     (case, row) lines are an error, never averaged silently."""
+    missing = [c for c in dict.fromkeys([*keys, row_col, value_col]) if c not in df.columns]
+    if missing:  # a pandas KeyError traceback before 19 Dec 2026 (Codex review 1, usability item 6)
+        raise ValueError(f"column(s) {missing} not in the table; columns are {list(df.columns)}")
     dup = df.duplicated(list(keys) + [row_col])
     if dup.any():
         raise ValueError(f"{int(dup.sum())} duplicate (case, row) lines for keys {list(keys)} + {row_col}; "
