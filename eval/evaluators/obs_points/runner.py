@@ -137,17 +137,19 @@ def member_sample(var, n_points: int, n_sample: int = SAMPLE_POINTS, n_blocks: i
     """(members, points, channels) of the first sample of a netCDF variable at up to ``n_sample`` grid points:
     enough to tell whether the members differ, without reading the whole array as float64.
 
-    The points are ``n_blocks`` runs of consecutive grid points, evenly spaced over the grid. Evenly spaced
-    single points (the code before 19 Dec 2026) made the library read nearly the whole variable: on an O1280
-    file the points are ~50 kB apart, less than the HDF5 read buffer, so every point was its own read, 7.6 s a
-    call on Atos (job 30015063). 64 runs make about 64 reads per member instead of one per point (cold read of a
-    synthetic 2.1 GB O1280 file, 10 members: 1.66 s -> 0.07 s). A difference confined to less than 1/64 of the
-    grid can fall between two runs; the members this tests (different inputs or copies of one) differ everywhere."""
+    The points are ``n_blocks`` runs of consecutive grid points, evenly spaced in index order; a grid of at most
+    ``n_sample`` points is read whole. Evenly spaced single points (the code before 19 Dec 2026) made the library
+    read nearly the whole variable: on an O1280 file the points are ~50 kB apart, less than the HDF5 read buffer,
+    so every point was its own read, 7.6 s a call on Atos (job 30015063). 64 runs make about 64 reads per member
+    (cold read of a synthetic 2.1 GB O1280 file, 10 members: 1.66 s -> 0.07 s). On an octahedral grid each run is
+    an arc of one latitude ring, so a difference confined to a lat/lon box (even Europe-sized boxes are hit, but
+    a 10 x 10 degree box can be missed) may not be seen; the members this tests (different inputs, or copies of
+    one input) differ everywhere or nowhere."""
     ax = next((i for i, d in enumerate(var.dimensions) if i > 0 and var.shape[i] == n_points), None)
     if ax is None:
         raise ValueError(f"{var.name}: no axis of {n_points} grid points in {var.dimensions}")
     k = min(n_sample, n_points)
-    nb = max(1, min(n_blocks, k))
+    nb = 1 if k == n_points else max(1, min(n_blocks, k))
     sizes = np.diff(np.linspace(0, k, nb + 1).astype(int))
     starts = np.linspace(0, n_points - sizes.max(), nb).astype(int)
     parts = []

@@ -964,6 +964,19 @@ def test_member_sample_reads_runs_of_points_that_see_a_regional_difference(tmp_p
         s = member_sample(v, n, n_sample=100, n_blocks=10)
         assert s.shape == (3, 100, 2) and not members_differ(s)
         assert np.array_equal(s[0, :10, 0], np.arange(10)) and s[0, -1, 0] == n - 1
+        s = member_sample(v, n, n_sample=n + 5)           # a grid smaller than the sample is read whole
+        assert np.array_equal(s[1, :, 1], np.arange(n))
+
+    class Counting:                                       # one read per run, never one per point
+        def __init__(self, a):
+            self.a, self.reads, self.dimensions, self.shape, self.ndim = a, 0, ("s", "m", "g", "w"), a.shape, a.ndim
+
+        def __getitem__(self, sel):
+            self.reads += 1
+            return self.a[sel]
+
+    c = Counting(np.zeros((1, 3, 100003, 2), np.float32))
+    assert member_sample(c, 100003).shape == (3, 4096, 2) and c.reads == 64
 
 
 def test_compare_unit_follows_tp_obs_var(tmp_path):
