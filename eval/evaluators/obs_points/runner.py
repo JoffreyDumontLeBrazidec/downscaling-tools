@@ -130,19 +130,35 @@ def file_provenance(ds, n_model: int) -> dict:
 
 
 SAMPLE_POINTS = 4096
+SAMPLE_BLOCKS = 64
 
 
-def member_sample(var, n_points: int, n_sample: int = SAMPLE_POINTS) -> np.ndarray:
-    """(members, points, channels) of the first sample of a netCDF variable at up to ``n_sample`` evenly spaced
-    grid points: enough to tell whether the members differ, without reading the whole array as float64."""
+def member_sample(var, n_points: int, n_sample: int = SAMPLE_POINTS, n_blocks: int = SAMPLE_BLOCKS) -> np.ndarray:
+    """(members, points, channels) of the first sample of a netCDF variable at up to ``n_sample`` grid points:
+    enough to tell whether the members differ, without reading the whole array as float64.
+
+    The points are ``n_blocks`` runs of consecutive grid points, evenly spaced in index order; a grid of at most
+    ``n_sample`` points is read whole. Evenly spaced single points (the code before 19 Dec 2026) made the library
+    read nearly the whole variable: on an O1280 file the points are ~50 kB apart, less than the HDF5 read buffer,
+    so every point was its own read, 7.6 s a call on Atos (job 30015063). 64 runs make about 64 reads per member
+    (cold read of a synthetic 2.1 GB O1280 file, 10 members: 1.66 s -> 0.07 s). On an octahedral grid each run is
+    an arc of one latitude ring, so a difference confined to a lat/lon box (even Europe-sized boxes are hit, but
+    a 10 x 10 degree box can be missed) may not be seen; the members this tests (different inputs, or copies of
+    one input) differ everywhere or nowhere."""
     ax = next((i for i, d in enumerate(var.dimensions) if i > 0 and var.shape[i] == n_points), None)
     if ax is None:
         raise ValueError(f"{var.name}: no axis of {n_points} grid points in {var.dimensions}")
-    idx = np.unique(np.linspace(0, n_points - 1, min(n_sample, n_points)).astype(int))
-    sel = [0] + [slice(None)] * (var.ndim - 1)
-    sel[ax] = idx
-    a = np.asarray(var[tuple(sel)], np.float64)
-    return a.reshape(-1, idx.size, var.shape[-1])
+    k = min(n_sample, n_points)
+    nb = 1 if k == n_points else max(1, min(n_blocks, k))
+    sizes = np.diff(np.linspace(0, k, nb + 1).astype(int))
+    starts = np.linspace(0, n_points - sizes.max(), nb).astype(int)
+    parts = []
+    for s0, m in zip(starts, sizes):
+        sel = [0] + [slice(None)] * (var.ndim - 1)
+        sel[ax] = slice(int(s0), int(s0 + m))
+        parts.append(np.asarray(var[tuple(sel)], np.float64))
+    a = np.concatenate(parts, axis=ax - 1)
+    return a.reshape(-1, k, var.shape[-1])
 
 
 def read_fields(path, variables, *, ensembles: bool = True, native_input: bool = True):
