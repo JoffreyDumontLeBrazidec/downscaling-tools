@@ -28,3 +28,9 @@ cards_q, logs, state). Jupiter: `outputs/<set>_20261207/rows/{ENS9,GL512_450k}`.
    scores `$R/<set>/scores_q/{GL512_450k,ENS9}/` (scores_per_date.csv, summary.csv, paired.csv), cards `$R/<set>/cards_q/`.
 Traps: verify copies by sorted name+size lists, never du; Atos drops the caller's env (xset_set.env in the submit dir);
 SBATCH_ACCOUNT=ecaifs (nf 100-job limit); quaver 3.8.1 (3.8.2 owner-only); scratch purge 30 days after last access.
+
+## Any model row (19 Dec 2026, ledger 198/205: FS242C_600k = the paper model)
+`m24_chain_row.sh <set> <ROW>` runs steps 4-7 unattended ON ac6-101 (`nohup ... > $R/<set>/logs/chain_<ROW>.log 2>&1 &`):
+gate on 620 MI npz, ENS9 -> Jupiter unless lists already equal, `m24_jup_rows.sh <set> <ROW>` over ssh, rows back, then
+`m24_score_row.sbatch <set> <ROW>` (scores ROW, and ENS9 if not yet scored) -> `m24_cards_row.sh` (ROW vs input, vs ENS9,
+vs GL512_450k when scored). Ends CHAIN_SUBMITTED ... job=<id>; the job ends M24_ROW_Q_DONE.
