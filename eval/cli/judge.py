@@ -325,6 +325,30 @@ def lane_for_arm(lane_config: dict, *, step: int, dates: list[str], shape_box: s
     return cfg
 
 
+def _evaluator_outcome(out_dir: Path, name: str, *, since: datetime) -> str:
+    """What _run_evaluators did with one evaluator, from the status.json entry it wrote in this call: "ran", a
+    reuse of a complete earlier result, or a skip with its reason. Before 19 Dec 2026 judge wrote "ran" for all
+    three (Codex review 1, usability item 3)."""
+    try:
+        entry = json.loads((out_dir / "evaluators" / "status.json").read_text()).get(name) or {}
+    except (OSError, ValueError):
+        entry = {}
+    try:
+        fresh = datetime.fromisoformat(str(entry["timestamp_utc"])) >= since
+    except (KeyError, ValueError, TypeError):
+        fresh = False
+    if not fresh:
+        return "not run (retired or unknown evaluator: no status written)"
+    state, detail = entry.get("status"), entry.get("detail", "")
+    if state == "ran":
+        return "ran"
+    marker = out_dir / "evaluators" / name / ".complete"
+    if state == "skipped" and not detail and marker.exists():
+        when = marker.read_text().strip()[:16].replace("T", " ")
+        return f"reused (complete result of {when} UTC; --overwrite to run again)"
+    return f"{state}: {detail[:300]}" if detail else str(state)
+
+
 def run_evaluators(pred_dir: Path, lane_config: dict, names: list[str], out_dir: Path,
                    label: str, overwrite: bool) -> dict[str, str]:
     """Run each evaluator on its own, so one failure leaves the others; returns name -> status."""
@@ -332,10 +356,11 @@ def run_evaluators(pred_dir: Path, lane_config: dict, names: list[str], out_dir:
 
     status = {}
     for name in names:
+        t0 = datetime.now(timezone.utc)
         try:
             _run_evaluators(pred_dir, lane_config, [name], out_dir, overwrite=overwrite,
                             run_label=label)
-            status[name] = "ran"
+            status[name] = _evaluator_outcome(out_dir, name, since=t0)
         except Exception as exc:  # noqa: BLE001 - reported in the read
             LOG.error("judge: %s on %s failed: %s", name, label, exc)
             causes = [ln[2:] for ln in str(exc).splitlines() if ln.startswith("- ")]
@@ -829,6 +854,11 @@ def _git_commit() -> str:
         return "unknown"
 
 
+def _span(dates) -> str:
+    d = sorted(dates)
+    return f"{len(d)} dates {d[0]}..{d[-1]}" if d else "no dates"
+
+
 def run(args: argparse.Namespace, session) -> None:
     run_label, run_dir = parse_label(args.run, "--run")
     ref_label, ref_dir = parse_label(args.reference, "--reference")
@@ -844,6 +874,12 @@ def run(args: argparse.Namespace, session) -> None:
         if not facts[lab]["n_files"]:
             raise SystemExit(f"judge: no predictions_*_step{step:03d}.nc under {d} ({lab})")
     common = sorted(set(facts[run_label]["dates"]) & set(facts[ref_label]["dates"]))
+    if not common:
+        # an empty date list means "every file" to the evaluators: each arm would be read on its own dates and the
+        # read would look paired when it is not (Codex review 1, usability item 2)
+        raise SystemExit(f"judge: {run_label} and {ref_label} share no start date at +{step} h "
+                         f"({run_label}: {_span(facts[run_label]['dates'])}; {ref_label}: "
+                         f"{_span(facts[ref_label]['dates'])}); a judge read is paired, so it needs common dates")
     dates = [d.strip() for d in args.dates.split(",")] if args.dates else common
     if not set(dates) <= set(common):
         raise SystemExit(f"judge: dates {sorted(set(dates) - set(common))} are not in both directories")

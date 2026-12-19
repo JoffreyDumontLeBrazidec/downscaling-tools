@@ -70,13 +70,21 @@ def run(args: argparse.Namespace) -> dict:
     from eval.suite.cases import load_case_list
     from eval.suite.runner import build_suite
 
+    # every argument is checked BEFORE --attach-target writes into prediction files (Codex review 1, usability
+    # item 4: a wrong --cases or --obs used to exit after the files were already changed)
+    runs, obs, tc = _kv(args.run, "run"), _kv(args.obs, "obs"), _kv(args.tc, "tc")
+    cases = load_case_list(args.cases)
+    for label, d in runs.items():
+        if not d.is_dir():
+            raise SystemExit(f"eval.cli suite: --run {label}={d}: no such folder")
     if args.attach_target:
-        from eval.suite.target import attach_target
+        from eval.suite.target import attach_target, check_attach_target
 
-        for label, d in _kv(args.run, "run").items():
-            print(f"attach-target {label}: {attach_target(d, args.attach_target)}")
-    record = build_suite(_kv(args.run, "run"), load_case_list(args.cases), args.out, obs=_kv(args.obs, "obs"),
-                         tc=_kv(args.tc, "tc"), tc_cache=args.tc_cache, only=args.only,
+        plans = {label: check_attach_target(d, args.attach_target) for label, d in runs.items()}
+        for label, d in runs.items():
+            print(f"attach-target {label}: {attach_target(d, args.attach_target, plan=plans[label])}")
+    record = build_suite(runs, cases, args.out, obs=obs,
+                         tc=tc, tc_cache=args.tc_cache, only=args.only,
                          maps_all_runs=args.maps_all_runs, cells=args.cells,
                          ibtracs_csv=args.ibtracs_csv)
     for p in record["pages"]:
