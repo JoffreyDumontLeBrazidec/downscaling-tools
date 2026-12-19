@@ -1,0 +1,40 @@
+# Case list of the 36 -> 9 km paper on the S24 test month (Sep 2024, cycle 48r1; O320 input -> O1280), 30 Nov 2026.
+# Fixed paper cases, so the pages of every row of the paper show the same storms and areas. o1280_global stays the
+# lane's generic list (picks from the files). Positions from IBTrACS v04r01 (NOAA last3years csv on Atos).
+name: o1280_s24_paper
+description: "9 km global, S24 paper cases: Helene, Storm Boris, Alps, Norway coast"
+members: "1-10"
+spectra:
+  steps: [24, 72]
+  box: e2
+tc:
+  # Hurricane Helene, start 24 Sep 2024 00 UTC, valid 25 Sep 00 UTC: IBTrACS 19.7N 85.2W, 990 hPa, 50 kt
+  name: helene
+  date: "20240924"
+  step: 24
+  center: [19.7, -85.2]
+  variable: wind10m
+rain:
+  # Storm Boris, start 12 Sep 2024, +24 h: search box over central Europe; the map is a 10-degree box on the wettest point
+  name: boris
+  date: "20240912"
+  step: 24
+  extent: [8.0, 26.0, 44.0, 54.0]
+  box_deg: 10
+  variable: tp
+areas:
+  # 10-degree boxes; 2t/msl colour range fitted to the box
+  - {name: alps, date: "20240912", step: 24, center: [46.5, 10.5], variable: 2t}          # cold air behind Boris
+  - {name: boris_rain, date: "20240912", step: 24, center: [49.0, 17.0], variable: tp}    # Czechia, Austria, Poland
+  # Helene landfall: start 26 Sep +24 h, valid 27 Sep 00 UTC: IBTrACS 28.7N 84.3W, 941 hPa, 120 kt (landfall 03 UTC)
+  - {name: helene_landfall, date: "20240926", step: 24, center: [28.7, -84.3], variable: wind10m}
+  - {name: norway_coast, date: auto, step: 24, center: [63.0, 7.5], variable: wind10m}
+stills:
+  cases:
+    - {name: global, date: "20240912", step: 24, variable: tp}
+    - {name: europe_e2, date: "20240912", step: 24, variable: tp, extent: [-80.0, 40.0, 10.0, 70.0]}
+tp_distribution:
+  steps: [24, 48, 72]
+scores:
+  region: all
+  variables: [[tp, raw], [10ff, raw], [2t, lapse], [msl, raw]]
