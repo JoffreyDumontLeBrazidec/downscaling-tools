@@ -138,6 +138,62 @@ def raw_file(step: int) -> str:
     return one_file(f"{RUN_DIR}/*/anemoi-by_step-epoch_*-step_{step:06d}.ckpt", "raw by-step")
 
 
+def register_probe_samplers(ds) -> list[str]:
+    """Opt-in sampler pieces for few-call probes (ledger 298, 21 Dec 2026). Registered into the runtime's own registries
+    (``ds`` = anemoi.models.samplers.diffusion_samplers) only when a row's JSON names them; the pinned code tree is not
+    touched and the default sampler path is unchanged.
+      schedule_type "custom": explicit "sigmas" list (strictly decreasing, > 0); the terminal zero is appended.
+      sampler "heun_euler_high": EDM Heun, except steps whose start sigma >= "euler_from_sigma" take the Euler update
+        only (one call). Euler on a VE ODE step = DDIM, exact for a constant denoiser at any sigma ratio; Heun's
+        trapezoid adds 0.5 (r - 1) (D_cur - D_next) for a ratio r = sigma_cur / sigma_next. Churn must be off."""
+    import torch
+    added = []
+    if PW_SCHED.get("schedule_type") == "custom":
+        class CustomSigmaScheduler(ds.NoiseScheduler):
+            def __init__(self, sigmas, sigma_max=None, sigma_min=None, num_steps=None, **kwargs):
+                sig = [float(v) for v in sigmas]
+                if len(sig) < 2 or any(v <= 0 for v in sig) or any(b >= a for a, b in zip(sig, sig[1:])):
+                    raise ValueError(f"custom sigmas must be > 0 and strictly decreasing, got {sig}")
+                super().__init__(sig[0], sig[-1], len(sig))
+                self.sig = sig
+
+            def get_schedule(self, device=None, dtype_compute=torch.float64, **kwargs):
+                return torch.tensor(self.sig + [0.0], device=device, dtype=dtype_compute)
+
+        ds.NOISE_SCHEDULERS["custom"] = CustomSigmaScheduler
+        added.append("custom")
+    if PW_SAMPLER.get("sampler") == "heun_euler_high":
+        class HeunEulerHighSampler(ds.EDMHeunSampler):
+            def __init__(self, euler_from_sigma, **kwargs):
+                super().__init__(**kwargs)
+                self.euler_from_sigma = float(euler_from_sigma)
+                if self.S_churn != 0.0:
+                    raise ValueError("heun_euler_high needs S_churn 0")
+
+            def sample(self, x, y, sigmas, denoising_fn, model_comm_group=None, grid_shard_sizes=None, **kwargs):
+                if kwargs.get("S_churn", 0.0) != 0.0:
+                    raise ValueError("heun_euler_high needs S_churn 0")
+                dtype = kwargs.get("dtype", self.dtype)
+                eps = kwargs.get("eps_prec", self.eps_prec)
+                b, t, e = next(iter(y.values())).shape[:3]
+                k = 0
+                while k < len(sigmas) - 1 and sigmas[k] >= self.euler_from_sigma:
+                    s, sn = sigmas[k], sigmas[k + 1]
+                    y = {n: v.to(dtype) for n, v in y.items()}
+                    se = s.view(1, 1, 1, 1, 1).expand(b, t, e, 1, 1).to(dtype)
+                    D = denoising_fn(x, y, {n: se for n in y}, model_comm_group, grid_shard_sizes)
+                    y = {n: (y[n] + (sn - s) * (y[n] - D[n].to(dtype)) / (s + eps)).to(dtype) for n in y}
+                    k += 1
+                if k == len(sigmas) - 1:
+                    return y
+                return super().sample(x, y, sigmas[k:], denoising_fn, model_comm_group=model_comm_group,
+                                      grid_shard_sizes=grid_shard_sizes, **kwargs)
+
+        ds.DIFFUSION_SAMPLERS["heun_euler_high"] = HeunEulerHighSampler
+        added.append("heun_euler_high")
+    return added
+
+
 def init_distributed(use_cuda: bool):
     """One model_comm_group over the job's SLURM tasks (None for one task)."""
     world_size = int(os.environ.get("SLURM_NTASKS", "1")) if use_cuda else 1
@@ -245,6 +301,10 @@ def main():
              anemoi.models.__file__, anemoi.training.__file__)
     assert f"/{EXPECT_CODE}/" in anemoi.models.__file__, anemoi.models.__file__
     assert f"/{EXPECT_CODE}/" in anemoi.training.__file__, anemoi.training.__file__
+    from anemoi.models.samplers import diffusion_samplers as _ds
+    _probe = register_probe_samplers(_ds)
+    if _probe:
+        LOG.info("PROBE_SAMPLERS registered %s", _probe)
 
     import hashlib
     import zarr
