@@ -145,14 +145,19 @@ def register_probe_samplers(ds) -> list[str]:
       schedule_type "custom": explicit "sigmas" list (strictly decreasing, > 0); the terminal zero is appended.
       sampler "heun_euler_high": EDM Heun, except steps whose start sigma >= "euler_from_sigma" take the Euler update
         only (one call). Euler on a VE ODE step = DDIM, exact for a constant denoiser at any sigma ratio; Heun's
-        trapezoid adds 0.5 (r - 1) (D_cur - D_next) for a ratio r = sigma_cur / sigma_next. Churn must be off."""
+        trapezoid adds 0.5 (r - 1) (D_next - D_cur) for a ratio r = sigma_cur / sigma_next. Churn must be off."""
+    import math
     import torch
     added = []
+    if "sigmas" in PW_SCHED and PW_SCHED.get("schedule_type") != "custom":
+        raise SystemExit("FATAL: 'sigmas' given but schedule_type is not 'custom'")
+    if "euler_from_sigma" in PW_SAMPLER and PW_SAMPLER.get("sampler") != "heun_euler_high":
+        raise SystemExit("FATAL: 'euler_from_sigma' given but sampler is not 'heun_euler_high'")
     if PW_SCHED.get("schedule_type") == "custom":
         class CustomSigmaScheduler(ds.NoiseScheduler):
             def __init__(self, sigmas, sigma_max=None, sigma_min=None, num_steps=None, **kwargs):
                 sig = [float(v) for v in sigmas]
-                if len(sig) < 2 or any(v <= 0 for v in sig) or any(b >= a for a, b in zip(sig, sig[1:])):
+                if len(sig) < 2 or any(not math.isfinite(v) or v <= 0 for v in sig) or any(b >= a for a, b in zip(sig, sig[1:])):
                     raise ValueError(f"custom sigmas must be > 0 and strictly decreasing, got {sig}")
                 super().__init__(sig[0], sig[-1], len(sig))
                 self.sig = sig
@@ -176,13 +181,17 @@ def register_probe_samplers(ds) -> list[str]:
                 dtype = kwargs.get("dtype", self.dtype)
                 eps = kwargs.get("eps_prec", self.eps_prec)
                 b, t, e = next(iter(y.values())).shape[:3]
+                n_e = int((sigmas[:-1] >= self.euler_from_sigma).sum())
+                n_h = len(sigmas) - 1 - n_e
+                LOG.info("PROBE_SPLIT euler steps %d, heun steps %d, denoiser calls %d", n_e, n_h,
+                         n_e + 2 * n_h - int(n_h > 0 and float(sigmas[-1]) == 0.0))
                 k = 0
                 while k < len(sigmas) - 1 and sigmas[k] >= self.euler_from_sigma:
                     s, sn = sigmas[k], sigmas[k + 1]
                     y = {n: v.to(dtype) for n, v in y.items()}
                     se = s.view(1, 1, 1, 1, 1).expand(b, t, e, 1, 1).to(dtype)
                     D = denoising_fn(x, y, {n: se for n in y}, model_comm_group, grid_shard_sizes)
-                    y = {n: (y[n] + (sn - s) * (y[n] - D[n].to(dtype)) / (s + eps)).to(dtype) for n in y}
+                    y = {n: (y[n] + (sn - s) * ((y[n] - D[n].to(dtype)) / (s + eps))).to(dtype) for n in y}
                     k += 1
                 if k == len(sigmas) - 1:
                     return y
