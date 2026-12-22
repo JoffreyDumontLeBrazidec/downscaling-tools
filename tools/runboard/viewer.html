@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>runboard</title>
+<!-- Template for runboard.py build. All UI code is in this one file: HTML, CSS, then JS.
+     Data is inlined at build time (gzip + base64) in place of the marker below and inflated on load.
+     Data shape: {runs:[{run_id,name,host,experiment,status,start_ms,end_ms,max_step,segments,
+                         params:{k:v}, tags:{k:v}, metrics:{key:[[steps],[vals]]}, summary:{key:{last,min}}}],
+                  hosts:[{host,collected_at,n_runs,errors}], built_at} -->
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<style>
+  :root { --bg:#fcfcfc; --text:#1f1f1f; --muted:#6b6b6b; --line:#e4e4e4; --sel:#eef4fd; --accent:#257de0; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color:var(--text); background:var(--bg); }
+  header { display:flex; gap:12px; align-items:center; flex-wrap:wrap; padding:8px 12px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:2; }
+  header b { font-size:14px; }
+  input[type=text], select { font:inherit; padding:3px 6px; border:1px solid #ccc; border-radius:4px; }
+  #search { width:320px; }
+  button { font:inherit; padding:3px 8px; border:1px solid #ccc; border-radius:4px; background:#fff; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  label { color:var(--muted); }
+  #main { display:grid; grid-template-rows: 46vh 1fr; height: calc(100vh - 46px); }
+  #plot { border-bottom:1px solid var(--line); }
+  #tablewrap { overflow:auto; }
+  table { border-collapse:collapse; width:max-content; min-width:100%; }
+  th, td { padding:3px 8px; border-bottom:1px solid var(--line); white-space:nowrap; text-align:left; max-width:320px; overflow:hidden; text-overflow:ellipsis; }
+  th { position:sticky; top:0; background:#f3f3f3; cursor:pointer; user-select:none; font-weight:600; }
+  th .x { color:var(--muted); margin-left:6px; font-weight:400; }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  tr:hover td { background:#f6f6f6; }
+  tr.sel td { background:var(--sel); }
+  .sw { display:inline-block; width:10px; height:10px; border-radius:2px; }
+  #status { color:var(--muted); margin-left:auto; }
+  .err { color:#b3261e; }
+</style>
+</head>
+<body>
+<header>
+  <b>runboard</b>
+  <input id="search" type="text" placeholder="filter: words, or param=value, or param>value (space = AND)">
+  <span id="hostboxes"></span>
+  <label>metric <select id="metric"></select></label>
+  <label>smooth <input id="smooth" type="range" min="0" max="0.99" step="0.01" value="0"> <span id="smoothv">0</span></label>
+  <label>x <select id="xaxis"><option value="step">step</option><option value="time">hours since start</option></select></label>
+  <label><input id="logy" type="checkbox"> log y</label>
+  <input id="addcol" type="text" list="paramkeys" placeholder="add param column" style="width:220px">
+  <datalist id="paramkeys"></datalist>
+  <button id="diffcols" title="add every param whose value differs between the selected runs">differing params</button>
+  <button id="clearsel">clear selection</button>
+  <span id="status"></span>
+</header>
+<div id="main">
+  <div id="plot"></div>
+  <div id="tablewrap"><table id="runs"><thead></thead><tbody></tbody></table></div>
+</div>
+<script>
+"use strict";
+const DATA_B64 = "__RUNBOARD_DATA_B64__";
+let DATA = null, RUNS = [], BY_UID = {};
+async function loadData() {
+  if (DATA_B64.startsWith("__")) return;                       // template opened directly: no data
+  const bytes = Uint8Array.from(atob(DATA_B64), c => c.charCodeAt(0));
+  const text = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+  DATA = JSON.parse(text);
+  RUNS = DATA.runs;
+  RUNS.forEach(r => { r.uid = r.host + ":" + r.run_id; });
+  BY_UID = Object.fromEntries(RUNS.map(r => [r.uid, r]));
+  // short names: drop the "_"-token prefix shared by every run (e.g. "cordex_alps_esd_edm_v1_")
+  const toks = RUNS.map(r => r.name.split("_"));
+  let n = 0;
+  while (toks.length > 1 && toks.every(t => t.length > n + 1 && t[n] === toks[0][n])) n++;
+  RUNS.forEach(r => { r.short = r.name.split("_").slice(n).join("_"); });
+  PREFIX = n ? toks[0].slice(0, n).join("_") + "_" : "";
+}
+let PREFIX = "";
+
+// ---------------------------------------------------------------- state
+// Everything the view shows is in `state`; it is saved in the URL hash so a view can be bookmarked.
+const PALETTE = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
+const EXTRA = "#9c9c9c";   // runs selected beyond the 8 palette slots
+const state = {
+  q: "", hosts: null, metric: "", smooth: 0, x: "step", logy: false,
+  cols: [],                 // extra param columns
+  sort: {key: "end", dir: -1},
+  sel: [],                  // selected run ids, in selection order
+  colors: {},               // run id -> palette slot (follows the run, never its rank)
+};
+
+function saveHash() {
+  const s = {q: state.q, hosts: state.hosts, metric: state.metric, smooth: state.smooth, x: state.x,
+             logy: state.logy, cols: state.cols, sort: state.sort, sel: state.sel};
+  history.replaceState(null, "", "#" + encodeURIComponent(JSON.stringify(s)));
+}
+function loadHash() {
+  try { Object.assign(state, JSON.parse(decodeURIComponent(location.hash.slice(1)))); } catch (e) {}
+  state.sel = state.sel.filter(u => BY_UID[u]);
+  state.colors = {};
+  state.sel.forEach(assignColor);
+}
+
+// ---------------------------------------------------------------- helpers
+const $ = id => document.getElementById(id);
+const fmt = v => {
+  if (v == null || v === "") return "";
+  if (typeof v !== "number") return String(v);
+  if (Number.isInteger(v)) return v.toLocaleString("en");
+  return (Math.abs(v) >= 1e5 || (Math.abs(v) < 1e-3 && v !== 0)) ? v.toExponential(3) : String(+v.toPrecision(5));
+};
+const asNum = v => (v !== "" && v != null && !isNaN(+v)) ? +v : null;
+const date = ms => ms ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") : "";
+
+function assignColor(uid) {
+  if (uid in state.colors) return;
+  const used = new Set(Object.values(state.colors));
+  const slot = PALETTE.findIndex((_, i) => !used.has(i));
+  state.colors[uid] = slot;          // -1 = no slot left, drawn grey
+}
+function colorOf(uid) { const s = state.colors[uid]; return s >= 0 ? PALETTE[s] : EXTRA; }
+
+// Value of a column for a run. Built-in columns first, then params.
+const BUILTIN = {
+  name: r => r.short || r.name, host: r => r.host, experiment: r => r.experiment, status: r => r.status,
+  step: r => r.max_step, start: r => r.start_ms, end: r => r.end_ms || r.start_ms, seg: r => r.segments,
+  last: r => (r.summary[state.metric] || {}).last, min: r => (r.summary[state.metric] || {}).min,
+};
+function cell(r, key) { return key in BUILTIN ? BUILTIN[key](r) : (r.params[key] ?? r.tags[key]); }
+
+// ---------------------------------------------------------------- filtering
+// Terms separated by spaces, all must match. "word" = substring of name/experiment/host;
+// "key=val" "key!=val" "key>num" "key<num" on params, tags or built-in columns (key may be a substring of a param name).
+function matchTerm(r, t) {
+  const m = t.match(/^([^=<>!]+)(!=|=|>|<)(.*)$/);
+  if (!m) return (r.name + " " + r.experiment + " " + r.host).toLowerCase().includes(t.toLowerCase());
+  const [, k, op, want] = m;
+  let keys = (k in BUILTIN || k in r.params || k in r.tags) ? [k] : Object.keys(r.params).filter(p => p.includes(k));
+  return keys.some(key => {
+    const v = cell(r, key);
+    if (v == null) return op === "!=";
+    if (op === "=") return String(v) === want;
+    if (op === "!=") return String(v) !== want;
+    const a = asNum(v), b = asNum(want);
+    return a != null && b != null && (op === ">" ? a > b : a < b);
+  });
+}
+function visibleRuns() {
+  const terms = state.q.trim().split(/\s+/).filter(Boolean);
+  return RUNS.filter(r => (!state.hosts || state.hosts.includes(r.host)) && terms.every(t => matchTerm(r, t)));
+}
+
+// ---------------------------------------------------------------- table
+function columns() { return ["name", "host", "experiment", "status", "step", "seg", "last", "min", "end", ...state.cols]; }
+function header(c) {
+  if (c === "last" || c === "min") return c + " " + (state.metric.split("/").pop() || "");
+  return c;
+}
+function renderTable() {
+  const cols = columns();
+  const rows = visibleRuns();
+  const {key, dir} = state.sort;
+  rows.sort((a, b) => {
+    const x = cell(a, key), y = cell(b, key), nx = asNum(x), ny = asNum(y);
+    if (x == null) return 1; if (y == null) return -1;
+    return dir * (nx != null && ny != null ? nx - ny : String(x).localeCompare(String(y)));
+  });
+  $("runs").tHead.innerHTML = "<tr><th></th>" + cols.map(c =>
+    `<th data-k="${c}" title="${c}">${header(c)}${c === key ? (dir > 0 ? " ▲" : " ▼") : ""}` +
+    (state.cols.includes(c) ? `<span class="x" data-rm="${c}">✕</span>` : "") + "</th>").join("") + "</tr>";
+  $("runs").tBodies[0].innerHTML = rows.map(r => {
+    const on = state.sel.includes(r.uid);
+    return `<tr data-u="${r.uid}" class="${on ? "sel" : ""}"><td>${on ? `<span class="sw" style="background:${colorOf(r.uid)}"></span>` : ""}</td>` +
+      cols.map(c => {
+        const v = cell(r, c);
+        const shown = (c === "start" || c === "end") ? date(v) : fmt(v);
+        return `<td class="${asNum(v) != null ? "num" : ""}" title="${String(v ?? "").replace(/"/g, "&quot;")}">${shown}</td>`;
+      }).join("") + "</tr>";
+  }).join("");
+  const errs = (DATA ? DATA.hosts : []).reduce((n, h) => n + h.errors.length, 0);
+  $("status").innerHTML = (PREFIX ? `names without <code>${PREFIX}</code> · ` : "") + `${rows.length} / ${RUNS.length} runs · ${state.sel.length} selected` +
+    (DATA ? ` · built ${date(DATA.built_at * 1000)} UTC` : " · no data: run runboard.py sync") +
+    (errs ? ` · <span class="err" title="${DATA.hosts.map(h => h.errors.join("\n")).join("\n")}">${errs} collect errors</span>` : "");
+}
+
+// ---------------------------------------------------------------- plot
+function smooth(vals, a) {   // exponential moving average, debiased like W&B / TensorBoard
+  if (!a) return vals;
+  let m = 0, n = 0;
+  return vals.map(v => { if (v == null) return null; m = a * m + (1 - a) * v; n = a * n + (1 - a); return m / n; });
+}
+function renderPlot() {
+  const traces = [];
+  // grey runs first so coloured runs draw on top
+  const sel = [...state.sel].sort((a, b) => (state.colors[a] < 0) - (state.colors[b] < 0)).reverse();
+  for (const uid of sel) {
+    const r = BY_UID[uid], m = r && r.metrics[state.metric];
+    if (!m) continue;
+    let [xs, ys] = m;
+    if (state.x === "time" && r.start_ms) {
+      // steps -> hours, linear between start and end (MLflow metric timestamps are not kept)
+      const span = ((r.end_ms || Date.now()) - r.start_ms) / 3.6e6, last = xs[xs.length - 1] || 1;
+      xs = xs.map(s => s / last * span);
+    }
+    const c = colorOf(uid);
+    if (state.smooth > 0) traces.push({x: xs, y: ys, mode: "lines", line: {color: c, width: 1}, opacity: 0.25, hoverinfo: "skip", showlegend: false});
+    traces.push({x: xs, y: smooth(ys, state.smooth), mode: "lines", name: `${r.short || r.name} (${r.host})`,
+                 line: {color: c, width: 2}, hovertemplate: "%{y:.5g} @ %{x}<extra>%{fullData.name}</extra>"});
+  }
+  Plotly.react("plot", traces, {
+    margin: {l: 60, r: 10, t: 28, b: 36}, title: {text: state.metric || "select a metric", font: {size: 13}, x: 0.01},
+    xaxis: {title: state.x === "time" ? "hours since start (approx.)" : "step", gridcolor: "#eee", zeroline: false},
+    yaxis: {type: state.logy ? "log" : "linear", gridcolor: "#eee", zeroline: false},
+    hovermode: "x unified", legend: {orientation: "h", y: -0.15, font: {size: 11}},
+    paper_bgcolor: "#fcfcfc", plot_bgcolor: "#fcfcfc", uirevision: state.metric + state.x + state.logy,
+  }, {displaylogo: false, responsive: true});
+}
+
+function render() { renderTable(); renderPlot(); saveHash(); }
+
+// ---------------------------------------------------------------- controls
+function setup() {
+  const metrics = new Set(), params = new Set(), hosts = new Set();
+  RUNS.forEach(r => { Object.keys(r.metrics).forEach(k => metrics.add(k)); Object.keys(r.params).forEach(k => params.add(k)); hosts.add(r.host); });
+  const ms = [...metrics].sort();
+  if (!state.metric || !metrics.has(state.metric))
+    state.metric = ms.find(k => /^val.*loss.*epoch/.test(k)) || ms.find(k => /val.*loss/.test(k)) || ms[0] || "";
+  $("metric").innerHTML = ms.map(k => `<option ${k === state.metric ? "selected" : ""}>${k}</option>`).join("");
+  $("paramkeys").innerHTML = [...params].sort().map(k => `<option value="${k}">`).join("");
+  $("hostboxes").innerHTML = [...hosts].sort().map(h =>
+    `<label><input type="checkbox" data-h="${h}" ${!state.hosts || state.hosts.includes(h) ? "checked" : ""}> ${h}</label>`).join(" ");
+  $("search").value = state.q; $("smooth").value = state.smooth; $("smoothv").textContent = state.smooth;
+  $("xaxis").value = state.x; $("logy").checked = state.logy;
+
+  $("search").oninput = e => { state.q = e.target.value; renderTable(); saveHash(); };
+  $("hostboxes").onchange = () => { state.hosts = [...document.querySelectorAll("[data-h]")].filter(b => b.checked).map(b => b.dataset.h); render(); };
+  $("metric").onchange = e => { state.metric = e.target.value; render(); };
+  $("smooth").oninput = e => { state.smooth = +e.target.value; $("smoothv").textContent = e.target.value; renderPlot(); saveHash(); };
+  $("xaxis").onchange = e => { state.x = e.target.value; render(); };
+  $("logy").onchange = e => { state.logy = e.target.checked; render(); };
+  $("addcol").onchange = e => { const k = e.target.value.trim(); if (k && !state.cols.includes(k)) state.cols.push(k); e.target.value = ""; render(); };
+  $("diffcols").onclick = () => {
+    const sel = state.sel.map(u => BY_UID[u]);
+    if (sel.length < 2) return;
+    const keys = new Set(sel.flatMap(r => Object.keys(r.params)));
+    for (const k of [...keys].sort())
+      if (new Set(sel.map(r => r.params[k])).size > 1 && !state.cols.includes(k)) state.cols.push(k);
+    render();
+  };
+  $("clearsel").onclick = () => { state.sel = []; state.colors = {}; render(); };
+  $("runs").onclick = e => {
+    const rm = e.target.dataset.rm;
+    if (rm) { state.cols = state.cols.filter(c => c !== rm); render(); return; }
+    const th = e.target.closest("th");
+    if (th && th.dataset.k) {
+      const k = th.dataset.k;
+      // first click: text and metric columns ascending (lowest loss on top), other numbers descending
+      state.sort = {key: k, dir: state.sort.key === k ? -state.sort.dir : (["name", "host", "experiment", "status", "last", "min"].includes(k) ? 1 : -1)};
+      renderTable(); saveHash(); return;
+    }
+    const tr = e.target.closest("tr[data-u]");
+    if (!tr) return;
+    const u = tr.dataset.u;
+    if (state.sel.includes(u)) { state.sel = state.sel.filter(x => x !== u); delete state.colors[u]; }
+    else { state.sel.push(u); assignColor(u); }
+    render();
+  };
+}
+
+loadData().then(() => {
+  if (DATA && DATA.profile) document.title = "runboard " + DATA.profile;
+  loadHash(); setup(); render();
+});
+</script>
+</body>
+</html>
