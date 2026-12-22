@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import re
 from pathlib import Path
 
 import numpy as np
@@ -250,7 +251,9 @@ def hist_lines(hist_dir, rows, ref):
     data = {}
     for lab in rows + ["INPUT"]:
         per = {}
-        for f in sorted(hist_dir.glob(f"{lab}_*_step*.npz")):
+        # exact label match: "FS242C_600k" must not also pick up "FS242C_600k_C11_<date>_step*.npz"
+        pat = re.compile(rf"{re.escape(lab)}_\d{{8}}_step\d+\.npz")
+        for f in sorted(g for g in hist_dir.glob(f"{lab}_*_step*.npz") if pat.fullmatch(g.name)):
             date = f.stem.split("_")[-2]
             z = np.load(f, allow_pickle=True)
             d = per.setdefault(date, dict(tp=0, ws=0, tpmax=[], wsmax=[]))
