@@ -4,7 +4,7 @@
 # A new arm (e.g. the FS-242 freeze export) = one more case line (run directory, config, code pin, step, EMA tag).
 CK=/e/data1/jureap-data/ecmwf/users/jdumont/outputs
 DEVR=/e/home/jusers/dumontlebrazidec1/jupiter/dev
-MK=/e/data1/jureap-data/ecmwf/users/jdumont/agent-work/20261117-month-inference
+MK=${MI_KIT_ROOT:-/e/data1/jureap-data/ecmwf/users/jdumont/agent-work/20261117-month-inference}
 MKIT=$MK/downscaling-tools/kits/20261117-month-inference
 MI_SET=${MI_SET:-s25}
 MOUT=$CK/month_inference_$MI_SET
