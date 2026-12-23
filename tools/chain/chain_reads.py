@@ -50,10 +50,32 @@ the queue. Commands:
     chain_reads.py record --root R --step S --jobs read=1,score=2   # run by the record job
     chain_reads.py status --root R
 
+INLINE READ (30 Nov 2026, docs epics/misc/20261130_decision_rate.md s10, design
+support/20261130_decision_rate/G_inline_screen_design.md): a registered step can instead run INSIDE the training
+allocation (SCREEN-TC on the training job's own GPUs, no read queue). Add to CHAIN.reads:
+
+    "inline": {"steps": [500000],                        # default: every planned step
+               "cmd": ["/abs/xset_inline_screen.sh", "{export}", "{step}", "{workdir}", "{tag}"],
+               "budget_s": 5400,                          # pause only with at least this much wall left
+               "timeout_s": 4200,                         # hard limit of cmd (then fallback)
+               "restart_margin_s": 900,                   # timeout_s + restart_margin_s <= budget_s (enforced)
+               "quiet_s": 180,                            # no *.ckpt in the run folder younger than this
+               "flag_file": "{workdir}/inline/FLAG",      # first line = the SCREEN FLAG line written by cmd
+               "gpus": 32}                                # GPUs of the allocation, for the GH200-h line
+
+When the export of an inline step is ready AND last.ckpt is at a step >= S AND nothing in the run folder is being
+written AND the job has >= budget_s left (scontrol EndTime), the background pass writes a pause file and sends
+SIGTERM to the training srun (pid given by chain_reads_train_pid). The body then calls chain_reads_inline, which
+runs cmd, writes `SCREEN FLAG ...` (or `NO FLAG ...` + submits the ordinary stages as fallback) to <root>/VERDICT,
+and the body relaunches training from last.ckpt. Too little wall: the step stays pending and the next segment runs
+it first (chain_reads_inline before its first srun). Refused in v1 (ordinary stages instead): overlap and pool
+chains (CHAIN.writer, CHAIN.overlap, CHAIN.pool), and any pass outside a Slurm job.
+
 Python 3.6 compatible, stdlib only.
 """
 import argparse
 import glob
+import signal
 import json
 import os
 import subprocess
@@ -79,6 +101,9 @@ DEFAULTS = {
     "sbatch_retry_wait_s": 30,
     "stale_claim_s": 3600,
 }
+INLINE_DEFAULTS = {"budget_s": 5400, "timeout_s": 4200, "restart_margin_s": 900, "quiet_s": 180,
+                   "flag_file": "{workdir}/inline/FLAG", "gpus": 0}
+INLINE_STATES = ("inline_pending", "inline_paused")
 
 
 class Bad(Exception):
@@ -156,6 +181,27 @@ def _validate(reg, path):
             _fmt_check(o, w)
     for k in ("export", "workdir", "verdict_json"):
         _fmt_check(reg[k], "{} '{}'".format(path, k))
+    il = reg.get("inline")
+    if il is not None:
+        if not isinstance(il, dict):
+            raise Bad("{}: 'inline' must be an object".format(path))
+        for k, v in INLINE_DEFAULTS.items():
+            il.setdefault(k, v)
+        cmd = il.get("cmd")
+        if not isinstance(cmd, list) or not cmd or not os.path.isabs(str(cmd[0])) or not os.path.isfile(str(cmd[0])):
+            raise Bad("{}: inline 'cmd' must be a list whose first word is an existing absolute file".format(path))
+        for a in cmd:
+            _fmt_check(str(a), path + " inline cmd")
+        _fmt_check(il["flag_file"], path + " inline flag_file")
+        if "steps" in il and (not isinstance(il["steps"], list) or
+                              any(s not in planned_steps(reg) for s in il["steps"])):
+            raise Bad("{}: inline 'steps' must be planned steps".format(path))
+        for k in ("budget_s", "timeout_s", "restart_margin_s", "quiet_s", "gpus"):
+            if not isinstance(il[k], int) or il[k] < 0:
+                raise Bad("{}: inline '{}' must be a non-negative integer".format(path, k))
+        if il["timeout_s"] + il["restart_margin_s"] > il["budget_s"]:
+            raise Bad("{}: inline timeout_s {} + restart_margin_s {} > budget_s {}: a screen could still run when the "
+                      "wall arrives".format(path, il["timeout_s"], il["restart_margin_s"], il["budget_s"]))
 
 
 def planned_steps(reg):
@@ -346,7 +392,16 @@ def scan(root, dry=False, quiet=False):
     if os.path.exists(os.path.join(root, cs.STOP)) and not reg.get("read_after_stop", True):
         return []
     done = []
+    inl = set(inline_steps(reg)) if not dry else set()
+    refuse = inline_refusal(root) if inl else ""
+    if inl and refuse and _job() and not quiet:
+        _log(root, "inline steps {} use the ordinary stages: {}".format(sorted(inl), refuse))
     for step in planned_steps(reg):
+        if step in inl and not refuse:
+            _inline_pass(root, reg, step, _read_mark(root, step), quiet)
+            continue
+        if step in inl and not _job():
+            continue  # a login-node pass never submits an inline step
         if len(done) >= reg["max_per_pass"]:
             if not quiet:
                 _log(root, "max_per_pass={} reached; later steps wait for the next pass".format(reg["max_per_pass"]))
@@ -382,6 +437,241 @@ def scan(root, dry=False, quiet=False):
         _write_mark(root, step, d)
         done.append(step)
     return done
+
+
+# ── inline read (in the training allocation) ───────────────────────────────────────────────────────────────
+def _job():
+    return os.environ.get("SLURM_JOB_ID") or ""
+
+
+def _pause_file(root, job):
+    return os.path.join(root, MARKS, "pause_{}".format(job))
+
+
+def _pid_file(root, job):
+    return os.path.join(root, MARKS, "train_{}.pid".format(job))
+
+
+def inline_steps(reg):
+    il = reg.get("inline")
+    if not il:
+        return []
+    return sorted(set(il.get("steps") or planned_steps(reg)))
+
+
+def inline_refusal(root):
+    """Why inline cannot run here (v1), or '' when it can."""
+    for f in ("CHAIN.writer", "CHAIN.overlap", "CHAIN.pool"):
+        if os.path.exists(os.path.join(root, f)):
+            return "overlap/pool chain ({} exists): inline refused in v1".format(f)
+    if os.environ.get("CHAIN_POOL_PILOT") == "1":
+        return "pool pilot job: inline refused in v1"
+    if not _job():
+        return "not inside a Slurm job"
+    return ""
+
+
+def wall_left(job):
+    """Seconds until the job's EndTime (scontrol show job; never squeue). CHAIN_READS_END_EPOCH overrides (tests)."""
+    e = os.environ.get("CHAIN_READS_END_EPOCH")
+    if e:
+        return float(e) - time.time()
+    try:
+        out = subprocess.run(["scontrol", "show", "job", str(job)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             universal_newlines=True, timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for w in out.split():
+        if w.startswith("EndTime="):
+            v = w.split("=", 1)[1]
+            try:
+                return time.mktime(time.strptime(v, "%Y-%m-%dT%H:%M:%S")) - time.time()
+            except ValueError:
+                return None
+    return None
+
+
+def resumable_ready(root, reg, step, export=None):
+    """last.ckpt at a step >= S, a complete zip, and no *.ckpt in the run folder younger than quiet_s (nothing being
+    written: the kill guard). Returns (ok, why)."""
+    il = reg["inline"]
+    rid = _run_id(root)
+    d = os.path.join(root, rid) if rid else (os.path.dirname(export) if export else None)  # fresh first segment
+    if not d or not os.path.isdir(d):
+        return False, "run folder not recorded yet"
+    last = os.path.join(d, "last.ckpt")
+    ok, why = export_ready(last, il["quiet_s"])
+    if not ok:
+        return False, "last.ckpt " + why
+    try:
+        s = cs.checkpoint_step(last)
+    except Exception as e:  # noqa: BLE001  (Refuse, unpickling errors)
+        return False, "last.ckpt step unreadable ({})".format(e)
+    if s < step:
+        return False, "last.ckpt at step {} < {}".format(s, step)
+    now = time.time()
+    for f in glob.glob(os.path.join(d, "*.ckpt")) + glob.glob(os.path.join(d, "*.ckpt.*")):
+        try:
+            if now - os.stat(f).st_mtime < il["quiet_s"]:
+                return False, "{} is being written".format(os.path.basename(f))
+        except OSError:
+            pass
+    return True, ""
+
+
+def _inline_pass(root, reg, step, m, quiet):
+    """Background pass for one inline step. Returns True if this step was handled (no ordinary submission)."""
+    il = reg["inline"]
+    job = _job()
+    if m is None:
+        export = find_export(root, reg, step)
+        if not export or not export_ready(export, reg["min_age_s"])[0]:
+            return True
+        if not _claim(root, step, export):
+            return True
+        m = _read_mark(root, step) or {}
+        m.update({"state": "inline_pending", "export_seen": cs._now(), "export_t": os.stat(export).st_mtime})
+        _write_mark(root, step, m)
+        _log(root, "step {} export ready: inline screen pending (job {})".format(step, job))
+    if m.get("state") != "inline_pending":
+        return True
+    try:
+        with open(_pid_file(root, job)) as fh:
+            pid = int(fh.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return True  # training not running in this job: chain_reads_inline runs it before the next srun
+    ok, why = resumable_ready(root, reg, step, m.get("export"))
+    if not ok:
+        if not quiet:
+            print("[chain-reads] step {} inline: wait ({})".format(step, why))
+        return True
+    left = wall_left(job)
+    if left is None or left < il["budget_s"]:
+        if not m.get("deferred_logged"):
+            _log(root, "step {} inline DEFERRED: {} s of wall left < budget {} s; the next segment runs it first"
+                 .format(step, "?" if left is None else int(left), il["budget_s"]))
+            m["deferred_logged"] = True
+            _write_mark(root, step, m)
+        return True
+    with open(_pause_file(root, job), "w") as fh:
+        fh.write("{} {}\n".format(step, time.time()))
+    m.update({"state": "inline_paused", "pause_t": time.time(), "pause_job": job})
+    _write_mark(root, step, m)
+    _log(root, "step {} inline PAUSE: SIGTERM to training pid {} ({} s of wall left)".format(step, pid, int(left)))
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError as e:
+        # no stale pause file: a later real crash of training must not be read as a pause and relaunched
+        try:
+            os.unlink(_pause_file(root, job))
+        except OSError:
+            pass
+        m.update({"state": "inline_pending", "pause_t": None, "kill_failed": str(e)})
+        _write_mark(root, step, m)
+        _log(root, "step {} inline: kill {} failed ({}); pause removed, step pending again".format(step, pid, e))
+    return True
+
+
+def _fmt_list(argv, v):
+    return [str(a).format(**v) for a in argv]
+
+
+def run_inline(root):
+    """Run every pending inline step in this allocation (called by the body while training is stopped).
+    Returns the number of steps run (screen or fallback)."""
+    root = os.path.abspath(root)
+    reg = load(root)
+    job = _job()
+    pf = _pause_file(root, job)
+    n = 0
+    if reg is None or not reg.get("inline"):
+        if os.path.exists(pf):
+            os.unlink(pf)
+        return 0
+    il = reg["inline"]
+    refuse = inline_refusal(root)
+    for step in inline_steps(reg):
+        m = _read_mark(root, step)
+        if not m or m.get("state") not in INLINE_STATES:
+            continue
+        export = m.get("export")
+        if refuse:
+            _fallback(root, reg, step, m, "inline refused: " + refuse)
+            n += 1
+            continue
+        left = wall_left(job)
+        if left is None or left < il["budget_s"]:
+            _log(root, "step {} inline: {} s left < budget {} s; stays pending".format(
+                step, "?" if left is None else int(left), il["budget_s"]))
+            continue
+        v = _values(root, reg, step, export)
+        flag_file = il["flag_file"].format(**v)
+        os.makedirs(os.path.dirname(flag_file), exist_ok=True)
+        if os.path.exists(flag_file):
+            os.unlink(flag_file)
+        cmd = _fmt_list(il["cmd"], v)
+        m.update({"state": "inline_running", "start_t": time.time(), "run_job": job})
+        _write_mark(root, step, m)
+        _log(root, "step {} inline RUN: {}".format(step, " ".join(cmd)))
+        t0 = time.time()
+        rc, err = None, ""
+        try:
+            log = open(os.path.join(os.path.dirname(flag_file), "inline-{}.log".format(job or "local")), "a")
+            p = subprocess.Popen(cmd, cwd=os.path.dirname(flag_file), stdout=log, stderr=subprocess.STDOUT,
+                                 start_new_session=True)
+            try:
+                rc = p.wait(timeout=il["timeout_s"])
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGTERM)
+                try:
+                    p.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    p.wait()
+                err = "timeout {} s".format(il["timeout_s"])
+            log.close()
+        except OSError as e:
+            err = str(e)
+        sec = time.time() - t0
+        flag = ""
+        try:
+            with open(flag_file) as fh:
+                flag = fh.readline().strip()
+        except OSError:
+            pass
+        cost = "export_t={} pause_t={} flag_t={} inline_s={} gpu_h={:.1f}".format(
+            _iso(m.get("export_t")), _iso(m.get("pause_t")), cs._now(), int(sec), sec * il["gpus"] / 3600.0)
+        m.update({"inline_s": int(sec), "rc": rc, "end_t": time.time()})
+        if rc == 0 and flag:
+            _append_verdict(root, reg, step, "{} inline job={} {}".format(flag, job, cost))
+            m["state"] = "inline_done"
+            _write_mark(root, step, m)
+        else:
+            _fallback(root, reg, step, m, "inline failed (rc={} {} flag={}) {}".format(
+                rc, err, "yes" if flag else "missing", cost))
+        n += 1
+    if os.path.exists(pf):
+        os.unlink(pf)
+    return n
+
+
+def _iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t)) if t else "-"
+
+
+def _fallback(root, reg, step, m, why):
+    """NO FLAG line, then the ordinary stages (separate jobs) for this step."""
+    _append_verdict(root, reg, step, "NO FLAG {}; fallback to the ordinary read stages".format(why))
+    d = submit_step(root, reg, step, m.get("export"))
+    d.update({"inline": m, "fallback": why})
+    if d["state"] == "failed":
+        d["state"] = "inline_fallback_failed"
+        _log(root, "step {} fallback stages NOT submitted: needs a person".format(step))
+    _write_mark(root, step, d)
+
+
+def was_paused(root):
+    return os.path.exists(_pause_file(os.path.abspath(root), _job()))
 
 
 def _append_verdict(root, reg, step, text):
@@ -456,6 +746,19 @@ def cmd_status(a):
     return rc
 
 
+def cmd_inline(a):
+    try:
+        n = run_inline(a.root)
+    except Bad as e:
+        _log(os.path.abspath(a.root), "CHAIN.reads refused: {}".format(e))
+        return 3
+    return 0 if n else 1
+
+
+def cmd_paused(a):
+    return 0 if was_paused(a.root) else 1
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sp = p.add_subparsers(dest="cmd")
@@ -465,11 +768,14 @@ def main(argv=None):
     s = sp.add_parser("status"); s.add_argument("--root", required=True)
     s = sp.add_parser("record"); s.add_argument("--root", required=True); s.add_argument("--step", type=int, required=True)
     s.add_argument("--jobs", default="")
+    s = sp.add_parser("inline"); s.add_argument("--root", required=True)
+    s = sp.add_parser("paused"); s.add_argument("--root", required=True)
     a = p.parse_args(argv)
     if not a.cmd:
         p.print_help()
         return 2
-    return {"scan": cmd_scan, "check": cmd_check, "status": cmd_status, "record": cmd_record}[a.cmd](a)
+    return {"scan": cmd_scan, "check": cmd_check, "status": cmd_status, "record": cmd_record, "inline": cmd_inline,
+            "paused": cmd_paused}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -26,10 +26,11 @@ fi
 export EMA_FILE=$ema RAW_FILE=$raw
 [[ "$OUTDIR" == "$XOUT"/* ]] || { echo "FATAL OUTDIR $OUTDIR"; exit 9; }
 echo "[xset] row=$1 mode=$MODE step=$CKPT_STEP ema=$ema sha256=$(sha256sum $ema | cut -c1-16) raw=$raw cases=$CASES members=$MEMBERS outdir=$OUTDIR kit=$(git -C $XK/downscaling-tools rev-parse --short HEAD) code=$CODE_ROOT@$(git -C $CODE_ROOT rev-parse --short HEAD) $(date -u +%FT%TZ)"
-MASTER_ADDR=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n1); export MASTER_ADDR MASTER_PORT=${4:-29591}
+# XSET_MASTER_ADDR / XSET_SRUN_OPTS (30 Nov 2026): one draw per node inside a bigger allocation (xset_inline_screen.sh)
+MASTER_ADDR=${XSET_MASTER_ADDR:-$(scontrol show hostnames "$SLURM_JOB_NODELIST" | head -n1)}; export MASTER_ADDR MASTER_PORT=${4:-29591}
 mkdir -p "$OUTDIR"
 cd /tmp
 t0=$(date +%s); rc=0
-srun --kill-on-bad-exit=1 --label bash -c 'export CUDA_VISIBLE_DEVICES=0,1,2,3; exec python '"$XKIT"'/xset_predict_global.py' || rc=$?
+srun ${XSET_SRUN_OPTS:-} --kill-on-bad-exit=1 --label bash -c 'export CUDA_VISIBLE_DEVICES=0,1,2,3; exec python '"$XKIT"'/xset_predict_global.py' || rc=$?
 echo "[xset] rc=$rc seconds=$(( $(date +%s) - t0 )) $(date -u +%FT%TZ)"
 exit $rc
