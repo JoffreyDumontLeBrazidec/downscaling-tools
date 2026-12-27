@@ -41,8 +41,8 @@ tests that need anemoi skip there. Before a merge, run at least these two files 
 python -m pytest eval/tests/test_static_rules.py eval/tests/test_past_breakages.py
 ```
 
-- `eval/tests/test_static_rules.py` reads the whole repository: ruff with the rules of `ruff.toml` (names that do not exist),
-  `eval/tests/static_rules.py` (imports and calls between our own modules, `%` in help texts, YAML), every lane, host and
+- `eval/tests/test_static_rules.py` reads the repository except `_quarantine`, `archive` and the legacy ds copy: ruff with the rules of `ruff.toml` (names that do not exist; skipped if ruff is not installed, so look for the skip),
+  `eval/tests/static_rules.py` (in the packages, not in top-level `kits/` and `tests/`: imports and calls between our own modules, `%` in help texts, YAML), every lane, host and
   event file through its loader, lanes that lose a setting of their base, and `bash -n` on every shell script.
 - `eval/tests/test_past_breakages.py` holds one short test for each breakage that no such rule can see.
 

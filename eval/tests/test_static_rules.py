@@ -11,6 +11,7 @@ import yaml
 
 from eval.config import loader
 from eval.tests import static_rules
+from manual_inference.prediction.sampler_spec import is_flow_map
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "eval" / "config"
@@ -36,7 +37,7 @@ def test_imports_calls_help_texts_and_yaml():
 
 @pytest.mark.parametrize("kind", ["lane", "host", "event"])
 def test_every_config_file_loads(kind, capsys):
-    names = sorted(p.stem for p in (CONFIG / f"{kind}s").glob("*.yaml"))
+    names = sorted(p.stem for p in (CONFIG / f"{kind}s").glob("[!_]*.yaml"))   # _*: written by a ladder run
     assert len(names) > 5
     failed = {}
     for n in names:
@@ -54,7 +55,6 @@ REPLACED = {
     ("o320_o1280_aifs_crps_v2_20250901", "prepare.args"), ("o320_o1280_aifs_humberto", "tc.member_maps.event_dates"),
     ("tc_o320_o1280", "tc.member_maps"), ("tc_o320_o1280_regionalbundle", "tc.member_maps"),
     ("tc_o320_o1280_rb_regions", "regions.interesting"),
-    ("o320_o1280_e2_flowmap", "predict.sampler"), ("o96_o320_flowmap", "predict.sampler"),
 }
 
 
@@ -68,10 +68,12 @@ def _lost(base, lane, path=()):
 
 def test_no_lane_loses_a_key_of_its_base():
     lost = set()
-    for p in sorted((CONFIG / "lanes").glob("*.yaml")):
+    for p in sorted((CONFIG / "lanes").glob("[!_]*.yaml")):
         base = yaml.safe_load(p.read_text()).get("base")
         if base:
-            lost |= {(p.stem, block) for block in _lost(loader.load_lane(base), loader.load_lane(p.stem))}
+            lane = loader.load_lane(p.stem)
+            jumps = is_flow_map((lane.get("predict") or {}).get("sampler"))   # a flow map takes none of the base's sampler keys
+            lost |= {(p.stem, b) for b in _lost(loader.load_lane(base), lane) if not (jumps and b == "predict.sampler")}
     assert not lost - REPLACED, f"restate the whole block of the base, or list it in REPLACED: {sorted(lost - REPLACED)}"
     assert not REPLACED - lost, f"no longer loses keys, take it off REPLACED: {sorted(REPLACED - lost)}"
 
@@ -79,7 +81,7 @@ def test_no_lane_loses_a_key_of_its_base():
 def test_a_lane_reads_the_input_of_its_base_unless_it_names_one():
     """319339e: the loader rewrites prepml.input at each level, and a third level fell back to another stream."""
     wrong = []
-    for p in sorted((CONFIG / "lanes").glob("*.yaml")):
+    for p in sorted((CONFIG / "lanes").glob("[!_]*.yaml")):
         raw = yaml.safe_load(p.read_text())
         if "base" in raw and "input" not in (raw.get("prepml") or {}):
             base, lane = ((loader.load_lane(n).get("prepml") or {}).get("input") for n in (raw["base"], p.stem))
@@ -89,12 +91,12 @@ def test_a_lane_reads_the_input_of_its_base_unless_it_names_one():
 
 
 def test_every_shell_script_parses():
-    files = [f for end in ("*.sh", "*.sbatch") for f in static_rules.tracked(ROOT, end)]
-    assert len(files) > 20
+    files = [f for end in ("*.sh", "*.sbatch") for f in ROOT.rglob(end) if not {"_quarantine", ".git"} & set(f.parts)]
+    assert len(files) > 100
     bad = [r.stderr for f in files if (r := subprocess.run(["bash", "-n", str(f)], capture_output=True, text=True, check=False)).returncode]
     assert not bad, "\n".join(bad)
     # argparse takes a value that begins with a dash for the next option: write --suffix=-test4 (5df6bf8)
-    dash = [f"{f.relative_to(ROOT)}: {m}" for f in files for m in re.findall(r"""--[a-z][a-z-]* ["']-[A-Za-z]\S*""", f.read_text())]
+    dash = [f"{f.relative_to(ROOT)}: {m}" for f in files for m in re.findall(r"""--[a-z][a-z0-9_-]* ["']-[A-Za-z]\S*""", f.read_text())]
     assert not dash, dash
 
 
@@ -111,6 +113,12 @@ CASES = {
                                            "eval/b.py": "def f(x): pass\n"}, ""),
     "a percent sign in a help text": ({"eval/a.py": "p.add_argument('--x', help='50 % of it')\n"}, "write %%"),
     "a colon in plain text": ({"eval/a.yaml": "description: full year: 2025\n"}, "yaml eval/a.yaml"),
+    "a name that a module lacks": ({"eval/a.py": "from eval import b\nb.gone(1)\n", "eval/b.py": "here = 1\n"}, "eval.b has no gone"),
+    "one of two imports": ({"eval/a.py": "try:\n    from eval.b import f\nexcept ImportError:\n    from eval.c import f\nf(1, 2)\n",
+                            "eval/b.py": "def f(x): pass\n", "eval/c.py": "def f(x, y): pass\n"}, ""),
+    "an import bound again": ({"eval/a.py": "from eval.b import f\nf = print\nf(1, 2)\n", "eval/b.py": "def f(x): pass\n"}, ""),
+    "a number in a help text": ({"eval/a.py": "p.add_argument('--x', help='%(default).2f of %(default)d')\n"}, ""),
+    "a list as a key": ({"eval/a.yaml": "? [1, 2]\n: 3\n"}, "unhashable"),
     "a key twice": ({"eval/a.yaml": "a: 1\nb: 2\na: 3\n"}, "key 'a' twice"),
 }
 

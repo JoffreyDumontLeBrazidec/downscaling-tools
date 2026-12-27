@@ -2,8 +2,9 @@
 for bugs that reached a cluster. `python eval/tests/static_rules.py [folder]` prints the findings of a checkout;
 eval/tests/test_static_rules.py holds them at zero.
 
-  import   `from eval.x import y` names a module and a name that exist (moved, renamed or quarantined code)
-  call     a call of a function of this repository fits its signature (an argument added on one side only)
+  import   `from eval.x import y`, and `x.y` of an imported module, name what exists (moved, renamed, quarantined code)
+  call     a call of a function of this repository fits its signature (an argument added on one side only); classes,
+           decorated functions and names bound in more than one way are not judged
   help     argparse help texts format: a bare % makes --help and every usage error crash
   yaml     every YAML file parses, and no mapping holds a key twice (the first value is lost without a word)
 """
@@ -17,11 +18,11 @@ import yaml
 
 PACKAGES = ("eval", "manual_inference", "interp", "health", "tools", "scripts")
 # retired code, and a copy that is installed under another package's name
-LEFT_OUT = ("_quarantine", "archive", "attic", "manual_inference_legacy_ds", "kits", "notebooks", ".git")
+LEFT_OUT = ("_quarantine", "archive", "attic", "manual_inference_legacy_ds", "notebooks", ".git")
 STILL_IMPORTED = ("archive",)   # retired, not checked, but its names count as there
 
 HELP_NAMES = dict.fromkeys(("prog", "default", "type", "choices", "dest", "metavar", "const", "nargs", "required", "help",
-                            "option_strings"), "x")
+                            "option_strings"), 1)   # 1 fits %s, %d and %.2f
 
 
 class _Module:
@@ -29,6 +30,7 @@ class _Module:
         self.path, self.tree = path, tree
         self.names, self.functions, self.open = set(), {}, False
         self._collect(tree.body)
+        self.names |= {x for n in ast.walk(tree) if isinstance(n, ast.Global) for x in n.names}
 
     def _collect(self, body):
         for n in body:
@@ -110,6 +112,7 @@ def _check_module(name: str, m: _Module, modules: dict, folders: set, root: Path
     out, where = [], m.path.relative_to(root)
     tops = {k.split(".")[0] for k in modules}
     optional = _guarded(m.tree)
+    either = {id(x) for n in ast.walk(m.tree) if isinstance(n, (ast.If, ast.Try)) for x in ast.walk(n) if isinstance(x, ast.ImportFrom)}
 
     def known(target):
         return target in modules or target in folders
@@ -136,8 +139,8 @@ def _check_module(name: str, m: _Module, modules: dict, folders: set, root: Path
             said("import", n, f"no module {base}")
         for a in n.names:
             here = a.asname or a.name
-            aliases[here] = modules.get(f"{base}.{a.name}")
-            functions[here] = src.functions.get(a.name) if src and not known(f"{base}.{a.name}") else None
+            aliases[here] = modules.get(f"{base}.{a.name}") if id(n) not in either else None
+            functions[here] = src.functions.get(a.name) if src and id(n) not in either and not known(f"{base}.{a.name}") else None
             if src and a.name != "*" and a.name not in src.names and not src.open and not known(f"{base}.{a.name}"):
                 said("import", n, f"{base} has no {a.name}")
 
@@ -180,9 +183,17 @@ def _check_module(name: str, m: _Module, modules: dict, folders: set, root: Path
         for c in inside:
             if isinstance(c, (ast.Import, ast.ImportFrom)):
                 read_import(c, functions, aliases)
+        if node is m.tree:   # an imported name that is bound again
+            for c in inside:
+                if isinstance(c, ast.Name) and isinstance(c.ctx, ast.Store):
+                    functions[c.id] = aliases[c.id] = None
         for c in inside:
             if isinstance(c, ast.Call):
                 check_call(c, functions, aliases)
+            elif isinstance(c, ast.Attribute) and isinstance(c.ctx, ast.Load) and (owner := aliases.get(_dotted(c.value))):
+                dotted = ".".join(owner.path.relative_to(root).with_suffix("").parts).removesuffix(".__init__")
+                if c.attr not in owner.names and not owner.open and not c.attr.startswith("__") and not known(f"{dotted}.{c.attr}"):
+                    report("import", c, f"{dotted} has no {c.attr}")
         for c in scopes:
             visit(c, functions, aliases)
 
@@ -197,7 +208,7 @@ class _Strict(yaml.SafeLoader):
 def _no_twice(loader, node, deep=False):
     seen = set()
     for k, _ in node.value:
-        key = loader.construct_object(k, deep=True)
+        key = str(loader.construct_object(k, deep=True)) if not isinstance(k, yaml.ScalarNode) else loader.construct_object(k)
         if key != "<<" and key in seen:
             raise yaml.constructor.ConstructorError(None, None, f"key {key!r} twice", k.start_mark)
         seen.add(key)

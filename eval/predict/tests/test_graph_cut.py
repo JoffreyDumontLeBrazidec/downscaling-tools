@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from importlib.util import find_spec
+
 import numpy as np
 import pytest
 import torch
@@ -75,8 +77,8 @@ class _Interface(torch.nn.Module):
         self.model = _Model()
 
 
+@pytest.mark.skipif(find_spec("anemoi") is None, reason="needs anemoi")
 def test_activate_local_graph_cut_slices_providers_and_hooks():
-    pytest.importorskip("anemoi.models")
     interface = _Interface()
     stats = activate_local_graph_cut(
         interface,
@@ -90,8 +92,8 @@ def test_activate_local_graph_cut_slices_providers_and_hooks():
     assert interface.model.apply_interpolate_to_high_res(torch.zeros(1, 1, 3, 2)).shape[-2] == 2
 
 
+@pytest.mark.skipif(find_spec("anemoi") is None, reason="needs anemoi")
 def test_activate_local_graph_cut_row_cuts_interpolation_matrix():
-    pytest.importorskip("anemoi.models")
     """When the model carries the InterpolationConnection layout, the sparse
     lres->hres matrix is row-cut to the box and the hooks stop cropping
     x_interp (it is already box-sized)."""
@@ -141,8 +143,8 @@ def test_activate_local_graph_cut_row_cuts_interpolation_matrix():
     assert model.apply_interpolate_to_high_res(torch.zeros(1, 1, 2, 2)).shape[-2] == 2
 
 
+@pytest.mark.skipif(find_spec("anemoi") is None, reason="needs anemoi")
 def test_activate_local_graph_cut_interp_shape_mismatch_falls_back():
-    pytest.importorskip("anemoi.models")
     """A projection matrix whose rows are not the data grid is left alone and
     the crop-after-interp behavior is kept."""
     interface = _Interface()

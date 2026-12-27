@@ -63,7 +63,7 @@ def test_the_datamodule_gets_what_its_stack_expects(monkeypatch, second):
 
 @pytest.mark.parametrize("root", ["/leonardo_work/DestE_340_25/ai-ml/datasets/", "/e/data1/jureap-data/ai-ml/datasets/",
                                   "/e/data1/jureap-data/ecmwf/ai-ml/datasets/"])
-def test_every_dataset_root_of_a_training_cluster_has_a_place_on_atos(root):
+def test_the_dataset_roots_of_leonardo_and_jupiter_have_a_place_on_atos(root):
     """6b27e5a: a checkpoint trained on the third root could not be read on Atos."""
     from manual_inference.config import DATASET_PATH_REWRITE_PREFIXES
     assert any((root + "x.zarr").startswith(a) for a, _ in DATASET_PATH_REWRITE_PREFIXES)
