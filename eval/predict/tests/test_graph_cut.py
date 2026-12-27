@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 import torch
 
 from eval.predict.graph_cut import activate_local_graph_cut
@@ -75,6 +76,7 @@ class _Interface(torch.nn.Module):
 
 
 def test_activate_local_graph_cut_slices_providers_and_hooks():
+    pytest.importorskip("anemoi.models")
     interface = _Interface()
     stats = activate_local_graph_cut(
         interface,
@@ -89,6 +91,7 @@ def test_activate_local_graph_cut_slices_providers_and_hooks():
 
 
 def test_activate_local_graph_cut_row_cuts_interpolation_matrix():
+    pytest.importorskip("anemoi.models")
     """When the model carries the InterpolationConnection layout, the sparse
     lres->hres matrix is row-cut to the box and the hooks stop cropping
     x_interp (it is already box-sized)."""
@@ -139,6 +142,7 @@ def test_activate_local_graph_cut_row_cuts_interpolation_matrix():
 
 
 def test_activate_local_graph_cut_interp_shape_mismatch_falls_back():
+    pytest.importorskip("anemoi.models")
     """A projection matrix whose rows are not the data grid is left alone and
     the crop-after-interp behavior is kept."""
     interface = _Interface()

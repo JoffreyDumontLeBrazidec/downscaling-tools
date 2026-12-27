@@ -236,6 +236,7 @@ def test_cli_prepml_o320_o1280_dry_run_uses_four_gpu_parallel_config():
             "--lane", "o320_o1280",
             "--checkpoint", "/tmp/test.ckpt",
             "--expver", "test",
+            "--allow-unfixed-runner",   # the runner venv exists on the clusters only
         ],
         capture_output=True, text=True, env=_cli_env(), cwd=CODE_ROOT,
     )

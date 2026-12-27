@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 import torch
 
 from eval.tools.sigma_evaluator import scheduler_study as mod
@@ -330,6 +331,7 @@ def test_rank_scheduler_results_respects_guardrail_and_step_tiebreak():
 
 
 def test_build_ecmwf_stage_scoreboard_uses_control_relative_metrics(tmp_path, monkeypatch):
+    pytest.importorskip("anemoi.models")
     monkeypatch.setattr(
         mod,
         "_load_ecmwf_spectra_metrics",

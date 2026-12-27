@@ -84,7 +84,7 @@ def test_run_then_plot(tmp_path, truth_members):
             for k in range(60):
                 obs_rows.append({"valid": valid, "lat": rng.uniform(36, 59), "lon": rng.uniform(-11, 19), "stnid": k,
                                  "elevation": 0.0, "obs": rng.gamma(0.5, 2.0)})
-    obs_rows.append({"valid": "2023010200", "lat": 45.0, "lon": 5.0, "stnid": 999, "elevation": 0.0, "obs": 703.0})
+    obs_rows.append({"valid": "2023010200", "lat": 45.0, "lon": 5.0, "stnid": 999, "elevation": 0.0, "obs": 903.0})
     pd.DataFrame(obs_rows).to_csv(tmp_path / "obs.csv", index=False)
     # box_edge_deg 0: the station counts below are for the whole toy box (the strip has its own test)
     cfg = {"accum_hours": 12, "bootstrap": 50, "run_label": "test", "box_edge_deg": 0,
@@ -101,7 +101,7 @@ def test_run_then_plot(tmp_path, truth_members):
     precip_read.plot(out, {}, cfg)
     st = pd.read_csv(out / "station_scores_per_date.csv")
     assert set(st.forecast) == {"model", "input", "truth"} and set(st.lead) == {24, 48}
-    assert (st[st.region == "all"].n == 60).all()  # the 703 mm report is dropped
+    assert (st[st.region == "all"].n == 60).all()  # the 903 mm report is dropped (limit 900, as quaver)
     for name in ("tp_station_scores.png", "tp_pdf_step024.png", "tp_pdf_step048.png", "tp_scores_by_lead.png", "tp_heavy_area_by_lead.png",
                  "tp_maps_demo.png"):
         assert (out / name).exists(), name
