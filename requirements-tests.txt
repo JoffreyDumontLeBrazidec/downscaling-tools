@@ -19,3 +19,4 @@ icecream
 pytest
 pytest-xdist
 ruff==0.16.9
+mypy==2.3.1

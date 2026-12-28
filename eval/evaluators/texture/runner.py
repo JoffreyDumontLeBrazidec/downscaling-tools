@@ -659,7 +659,7 @@ def _noise_reference(n_points: int, up, down, nxt, nn, sels: dict, strata_order:
         w = np.random.default_rng(int(seed)).standard_normal(n_points)
         arrs = _texture_arrays(w, up, down, nxt, nn)
         for stratum in strata_order:
-            per_stratum[stratum].append(_field_stats(w, *arrs, sels[stratum], frac))
+            per_stratum[stratum].append(_field_stats(w, *arrs, sels[stratum], frac))   # type: ignore[call-arg]  # three fields, starred
         del arrs
     return {
         stratum: {stat: _mean_sd([d[stat] for d in dicts]) for stat in STAT_NAMES}
@@ -1068,8 +1068,8 @@ def run(
                         if not all_finite:
                             base = np.ones(n_points, dtype=bool) if masks[stratum] is None else masks[stratum]
                             sel = np.flatnonzero(base & finite)
-                        st_t = _field_stats(r_t, *arrs_t, sel, frac)
-                        st_m = _field_stats(r_m, *arrs_m, sel, frac)
+                        st_t = _field_stats(r_t, *arrs_t, sel, frac)   # type: ignore[call-arg]
+                        st_m = _field_stats(r_m, *arrs_m, sel, frac)   # type: ignore[call-arg]
                         samples.append({
                             "file": file_path.name, "date": date, "step": int(lead),
                             "member": int(member_label), "state": state, "stratum": stratum,

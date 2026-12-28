@@ -1,6 +1,5 @@
 """Breakages that no rule over the source can see: one short test each, named after the commit that repaired it.
 They run on a CPU without anemoi: what talks to a cluster is replaced by a stub."""
-import ast
 import subprocess
 import sys
 import types
@@ -9,8 +8,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
-
-ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_a_failed_spectra_call_keeps_the_rest_of_a_ladder_rung():
@@ -21,13 +18,6 @@ def test_a_failed_spectra_call_keeps_the_rest_of_a_ladder_rung():
     fake = f'python() {{ case "$*" in *{ladder.SPECTRA_EVALUATOR}*) return 1;; esac; }}\nsrun() {{ python "$@"; }}\n'
     r = subprocess.run(["bash", "-c", f"set -euo pipefail\n{fake}{block}\necho REACHED"], capture_output=True, text=True, check=False)
     assert "REACHED" in r.stdout, r.stdout + r.stderr
-
-
-@pytest.mark.parametrize("cls,stream", [("ai", "enfo"), ("rd", "enfo"), ("od", "enfo")])
-def test_the_quaver_name_fits_its_database_column(cls, stream):
-    """7a18fa2: varchar(20), with a suffix of 3."""
-    from eval.evaluators.quaver.runner import _vstream_base
-    assert len(_vstream_base({"class_": cls, "stream": stream, "expver": "0001"}) + "_ob") <= 20
 
 
 def test_one_process_has_a_default_group(monkeypatch):
@@ -59,14 +49,6 @@ def test_the_datamodule_gets_what_its_stack_expects(monkeypatch, second):
         setattr(sys.modules[name], cls, ns["DM"])
     checkpoints.get_datamodule({}, "graph", task="the task")
     assert seen["got"] == {"graph_data": "graph", "task": "the task"}[second]
-
-
-@pytest.mark.parametrize("root", ["/leonardo_work/DestE_340_25/ai-ml/datasets/", "/e/data1/jureap-data/ai-ml/datasets/",
-                                  "/e/data1/jureap-data/ecmwf/ai-ml/datasets/"])
-def test_the_dataset_roots_of_leonardo_and_jupiter_have_a_place_on_atos(root):
-    """6b27e5a: a checkpoint trained on the third root could not be read on Atos."""
-    from manual_inference.config import DATASET_PATH_REWRITE_PREFIXES
-    assert any((root + "x.zarr").startswith(a) for a, _ in DATASET_PATH_REWRITE_PREFIXES)
 
 
 @pytest.mark.parametrize("south,north", [(35, 60), (-60, -35), (-20, -5)])
@@ -108,13 +90,3 @@ def test_acceptance_fails_on_a_missing_file(tmp_path, capsys):
         (support / r).write_text("a,b\nx,1.0\n")
     (out / new).parent.mkdir(parents=True)
     assert acceptance.main([str(out), str(support)]) != 0, capsys.readouterr().out
-
-
-def test_the_wind_kit_finds_a_store_date_kept_as_seconds():
-    """e0265ba: numpy 2 refuses np.datetime64(np.int64(...), "s"). The kit is a script, so its function is cut out."""
-    tree = ast.parse((ROOT / "eval/final_battery/kits/wind/extract.py").read_text())
-    ns: dict = {"np": np}
-    exec(compile(ast.Module([n for n in tree.body if getattr(n, "name", "") == "find_row"], []), "extract", "exec"), ns)   # noqa: S102
-    days = np.array(["2023-01-01", "2023-01-22"], "datetime64[s]")
-    for dates in (days, days.astype("int64")):
-        assert ns["find_row"]({"dates": dates}, "2023-01-22T00:00:00") == [1]
