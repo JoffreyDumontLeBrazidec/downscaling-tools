@@ -26,7 +26,7 @@ from eval.evaluators.region_plot.core.plot_regions import PREDICTION_REGION_BOXE
 from manual_inference.input_data_construction.bundle import extract_target_from_bundle
 from manual_inference.input_data_construction.bundle import load_inputs_from_bundle_numpy
 from manual_inference.prediction.predict import _load_objects
-from manual_inference.prediction.predict import _validate_bundle_hres_contract
+from manual_inference.prediction.predict import _validate_bundle_hres_contract  # type: ignore[attr-defined]  # dead code, see TESTING.md
 
 DEFAULT_EXTREME_COUNT = 2
 DEFAULT_MODERATE_COUNT = 1
