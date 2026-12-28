@@ -47,7 +47,7 @@ def test_ruff_finds_nothing():
 def test_imports_and_calls_between_our_modules_fit(tmp_path):
     """mypy, of which only three messages count: a name or a module of ours that is gone, a call that no longer fits."""
     out = tool("mypy", "--config-file", "mypy.ini", "--cache-dir", str(tmp_path))
-    ours = rf"""Module "[^"]*" has no attribute|\[call-arg\]|module named "({'|'.join(PACKAGES)})\b"""
+    ours = rf"""Module (?:"[^"]*" )?has no attribute|\[call-arg\]|module named "({'|'.join(PACKAGES)})\b"""
     bad = [x for x in out.splitlines() if re.search(ours, x)]
     assert not bad, "\n".join(bad)
 
