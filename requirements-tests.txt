@@ -1,0 +1,21 @@
+# What `python -m pytest -m "not gpu"` needs on a machine without the certified environment (27 Dec 2026, Python 3.13).
+# Tests that need anemoi skip there. torch: the CPU build is enough.
+torch
+numpy
+pandas
+scipy
+xarray
+netCDF4
+h5netcdf
+zarr
+matplotlib
+cartopy
+omegaconf
+hydra-core
+earthkit-data
+earthkit-regrid
+healpy
+icecream
+pytest
+pytest-xdist
+ruff==0.16.9

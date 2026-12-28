@@ -1,0 +1,37 @@
+# On every pull request (Joffrey, 28 Dec 2026): the checks of past breakages, and the CPU suite. This repository is public,
+# so the runs are free. Tests that need anemoi, a GPU or cluster data skip here.
+name: tests
+on: pull_request
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: past breakages
+            args: eval/tests/test_static_rules.py eval/tests/test_past_breakages.py
+          - part: suite pages
+            args: eval/suite
+          - part: the rest
+            args: >-
+              --ignore=eval/suite --ignore=eval/tests/test_static_rules.py --ignore=eval/tests/test_past_breakages.py
+    name: ${{ matrix.part }}
+    env:
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements-tests.txt
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements-tests.txt
+      - run: python -m pytest -q -p no:cacheprovider -m "not gpu" -n auto ${{ matrix.args }}

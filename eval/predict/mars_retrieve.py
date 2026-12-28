@@ -10,9 +10,12 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+if TYPE_CHECKING:
+    import xarray as xr
 
 LOG = logging.getLogger(__name__)
 
@@ -583,8 +586,6 @@ def _load_bundle_truth_and_input(
     # Use netCDF4 directly instead of xarray to avoid OOM — xarray's
     # open_dataset loads all metadata/chunks greedily even with drop_variables.
     import netCDF4 as nc
-    import pandas as pd
-    import xarray as xr
 
     try:
         ds = nc.Dataset(str(bundle_path), "r")

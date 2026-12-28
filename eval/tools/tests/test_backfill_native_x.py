@@ -58,9 +58,10 @@ def _make_case(tmp_path: Path, *, separate_tp: bool, swap: bool = False, tp_scal
 
     def store(path, vars_, arr):
         g = zarr.open_group(str(path), mode="w")
-        g.create_dataset("data", data=arr)
-        g.create_dataset("latitudes", data=lla)
-        g.create_dataset("longitudes", data=np.mod(llo, 360.0))
+        put = getattr(g, "create_array", None) or g.create_dataset   # zarr 3, zarr 2 (clusters)
+        put("data", data=arr)
+        put("latitudes", data=lla)
+        put("longitudes", data=np.mod(llo, 360.0))
         g.attrs.update(variables=vars_, row_map=row_map, members=list(range(1, N_M + 1)))
 
     store(tmp_path / "in.zarr", variables, data)

@@ -32,6 +32,25 @@ Result on 2026-09-28 (branch `refactor/evalcli-structure-20260928`):
   timeout 3000 env -u PYTHONPATH ~/dev/.ds-260612/bin/python -m pytest -q -p no:cacheprovider
   ```
 
+## Checks of past breakages
+
+On a machine without the certified environment, `pip install -r requirements-tests.txt` is enough for the CPU suite; the
+tests that need anemoi skip there. Before a merge, run at least these two files (25 seconds):
+
+```
+python -m pytest eval/tests/test_static_rules.py eval/tests/test_past_breakages.py
+```
+
+- `eval/tests/test_static_rules.py` reads the repository except `_quarantine`, `archive` and the legacy ds copy: ruff with the rules of `ruff.toml` (names that do not exist; skipped if ruff is not installed, so look for the skip),
+  `eval/tests/static_rules.py` (in the packages, not in top-level `kits/` and `tests/`: imports and calls between our own modules, `%` in help texts, YAML), every lane, host and
+  event file through its loader, lanes that lose a setting of their base, and `bash -n` on every shell script.
+- `eval/tests/test_past_breakages.py` holds one short test for each breakage that no such rule can see.
+
+GitHub runs these two files and the CPU suite on every pull request (`.github/workflows/tests.yml`).
+
+After you repair something that broke, add a check: a rule over the whole repository if one fits, else one test here. Undo
+the repair once and see the check fail.
+
 ## Test layout
 
 `pytest.ini` lists the four top-level places that hold tests. Most tests sit next to the

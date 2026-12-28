@@ -1,7 +1,6 @@
 import os
 import inspect
 from dataclasses import asdict, is_dataclass
-from logging import config
 from pathlib import Path
 
 import torch

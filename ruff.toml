@@ -1,0 +1,12 @@
+# Only rules that find code that cannot run: undefined names, syntax errors, broken format strings, a name defined twice.
+# eval/tests/test_static_rules.py runs them at zero findings. Style is not checked.   ruff check .
+target-version = "py311"
+extend-exclude = ["_quarantine", "archive", "*.ipynb", "manual_inference_legacy_ds",
+                  "eval/evaluators/quaver/core"]   # quaver runs these files in its own namespace
+
+[lint]
+select = ["F821", "F822", "F823", "F811", "F7", "F50", "F63", "E9", "PLE"]
+
+[lint.per-file-ignores]
+"eval/tools/plot_intermediate/plot_intermediate.py" = ["F821"]   # plt, ticker, get_region_ds: set by _ensure_plot_libs
+"tools/chain/tests/*" = ["F811"]                                  # pytest fixtures imported by name

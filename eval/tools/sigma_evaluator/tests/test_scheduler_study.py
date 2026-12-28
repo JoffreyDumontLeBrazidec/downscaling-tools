@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+from importlib.util import find_spec
 
+import pytest
 import torch
 
 from eval.tools.sigma_evaluator import scheduler_study as mod
@@ -329,6 +331,7 @@ def test_rank_scheduler_results_respects_guardrail_and_step_tiebreak():
     assert ranked[2]["guardrail_pass"] is False
 
 
+@pytest.mark.skipif(find_spec("anemoi") is None, reason="needs anemoi")
 def test_build_ecmwf_stage_scoreboard_uses_control_relative_metrics(tmp_path, monkeypatch):
     monkeypatch.setattr(
         mod,
