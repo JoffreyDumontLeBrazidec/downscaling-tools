@@ -46,6 +46,8 @@ python -m pytest eval/tests/test_static_rules.py eval/tests/test_past_breakages.
   event file through its loader, lanes that lose a setting of their base, and `bash -n` on every shell script.
 - `eval/tests/test_past_breakages.py` holds one short test for each breakage that no such rule can see.
 
+GitHub runs these two files and the CPU suite on every pull request (`.github/workflows/tests.yml`).
+
 After you repair something that broke, add a check: a rule over the whole repository if one fits, else one test here. Undo
 the repair once and see the check fail.
 
