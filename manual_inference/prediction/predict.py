@@ -204,7 +204,8 @@ def _get_parallel_info() -> tuple[int, int, int]:
 
 def _resolve_device(requested_device: str, local_rank: int) -> str:
     if requested_device == "cuda" and torch.cuda.is_available():
-        return f"cuda:{local_rank}"
+        # Slurm may show each task only its own GPU (Jupiter since 8 Sep 2026): then it is cuda:0 for every rank
+        return f"cuda:{local_rank if torch.cuda.device_count() > 1 else 0}"
     return requested_device
 
 

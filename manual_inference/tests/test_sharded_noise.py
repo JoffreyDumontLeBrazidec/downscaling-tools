@@ -57,3 +57,10 @@ def test_noise_of_an_unknown_shape_is_refused():
     with pytest.raises(RuntimeError, match="cannot tell"):
         with full_grid_noise(N_GRID, WORLD, 0):
             torch.randn(1, 1, 7, N_VARS)
+
+
+@pytest.mark.parametrize(("visible", "expected"), [(4, "cuda:3"), (1, "cuda:0")])
+def test_device_of_a_task_that_sees_all_gpus_or_only_its_own(monkeypatch, visible, expected):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: visible)
+    assert predict._resolve_device("cuda", 3) == expected
