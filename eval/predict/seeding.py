@@ -41,7 +41,8 @@ governs everything else (dataloader order, dropout-free model init). Two runs th
 match:
 
   * the base seed (`ANEMOI_BASE_SEED`);
-  * the rank count, because shard boundaries set the per-shard noise shape;
+  * the rank count, for draws without a seed of their own (a seeded draw uses one
+    noise field for the whole grid, whatever the rank count);
   * the ordering AND count of dates, steps and members, because the generator is
     consumed in sequence -- predicting a subset does NOT reproduce those same
     members inside a fuller run.

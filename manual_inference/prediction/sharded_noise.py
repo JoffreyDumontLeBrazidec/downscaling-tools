@@ -38,7 +38,7 @@ def full_grid_noise(n_grid: int, world: int, rank: int):
         shape = tuple(int(n) for n in shape)
         if len(shape) >= 2 and shape[-2] == mine:
             grid_draws += 1
-            return randn((*shape[:-2], int(n_grid), shape[-1]), **kwargs).narrow(-2, start, mine).contiguous()
+            return randn((*shape[:-2], int(n_grid), shape[-1]), **kwargs).narrow(-2, start, mine).clone()
         if len(shape) >= 2 and shape[-2] == n_grid:
             grid_draws += 1
         else:
