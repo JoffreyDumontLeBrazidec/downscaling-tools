@@ -18,6 +18,9 @@ venv: /e/data1/jureap-data/ecmwf/users/jdumont/venvs/.ds
 
 scheduler:
   qos: normal
+  # Jupiter has no "ng" queue, and "normal" stops a job at 12 h.
+  gpu_qos: normal
+  max_time: "12:00:00"
   # Atos infers the partition from the QOS; Julich does not, and also requires
   # an account. Rendered verbatim by eval/jobs/renderer.py.
   extra_directives:
