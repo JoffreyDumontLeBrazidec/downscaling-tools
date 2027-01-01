@@ -36,12 +36,11 @@ environment_setup:
     # The .ds venv ships an older anemoi. Inference checkpoints pickle the model
     # BY REFERENCE, so the runtime must expose the exact class the checkpoint
     # names -- anemoi.models.models.diffusiondownscaler_encoder_processor_decoder.
-    # Point at the same pristine checkout AG runs from; both sides are at commit
-    # c286c1a3 on branch 'pristine' with clean working trees, which is what makes
-    # a Jupiter result comparable to an AG one. The renderer prepends code_root to
-    # PYTHONPATH afterwards, so downscaling-tools still wins for its own packages.
-    # The folder is called rescue-... because it was copied from the ended project gkpdm: it is in use, do not delete.
-    PYTHONPATH: /e/data1/jureap-data/ecmwf/users/jdumont/rescue-gkpdm-20270101/project1/pristine/anemoi-core/models/src:/e/data1/jureap-data/ecmwf/users/jdumont/rescue-gkpdm-20270101/project1/pristine/anemoi-core/training/src:/e/data1/jureap-data/ecmwf/users/jdumont/rescue-gkpdm-20270101/project1/pristine/anemoi-core/graphs/src:/e/data1/jureap-data/ecmwf/users/jdumont/rescue-gkpdm-20270101/project1/pristine/anemoi-inference/src
+    # Own clones at the commits AG runs: anemoi-core 8c468f833 (branch pristine with the fixed Triton kernel),
+    # anemoi-inference 39d91a12. The older copy (c286c1a3) has the old kernel, which the guard of the venv refuses
+    # with exit 97. The renderer prepends code_root to PYTHONPATH afterwards, so downscaling-tools still wins for its
+    # own packages.
+    PYTHONPATH: /e/data1/jureap-data/ecmwf/users/jdumont/inference/runtime-20270101/anemoi-core/models/src:/e/data1/jureap-data/ecmwf/users/jdumont/inference/runtime-20270101/anemoi-core/training/src:/e/data1/jureap-data/ecmwf/users/jdumont/inference/runtime-20270101/anemoi-core/graphs/src:/e/data1/jureap-data/ecmwf/users/jdumont/inference/runtime-20270101/anemoi-inference/src
     GRID_DIR: /e/data1/jureap-data/ecmwf/users/jdumont/inference/reference/grids/
     INTER_MAT_DIR: /e/data1/jureap-data/ecmwf/users/jdumont/inference/reference/inter_mat
     RESIDUAL_STATISTICS_DIR: /e/data1/jureap-data/ecmwf/users/jdumont/inference/reference/residuals_statistics/
