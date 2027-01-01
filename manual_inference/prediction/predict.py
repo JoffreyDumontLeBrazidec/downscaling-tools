@@ -38,6 +38,7 @@ from manual_inference.prediction.dataset import OUTPUT_WEATHER_STATE_MODE_CHOICE
 from manual_inference.prediction.dataset import resolve_output_weather_states
 from manual_inference.prediction.utils import extract_filtered_input_from_output
 from manual_inference.prediction.sampler_spec import is_flow_map, normalize_flow_map_sampler
+from manual_inference.prediction.sharded_noise import full_grid_noise
 
 _RUN_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
@@ -123,7 +124,19 @@ def _predict_with_compatible_kwargs(*, inference_model, batch, model_comm_group,
             predict_kwargs.update(sampler_params)
         predict_kwargs.update(remaining_params)
 
-    return inference_model.predict_step(batch, **predict_kwargs)
+    with _noise_of_the_whole_grid(inference_model, batch, model_comm_group):
+        return inference_model.predict_step(batch, **predict_kwargs)
+
+
+def _noise_of_the_whole_grid(inference_model, batch, model_comm_group):
+    """``full_grid_noise`` for this rank of the model group; does nothing on one GPU."""
+    if model_comm_group is None:
+        return full_grid_noise(0, 1, 0)
+    import torch.distributed as dist
+
+    mask = getattr(inference_model, "_local_graph_cut_data_mask", None)
+    n_grid = int(mask.sum()) if mask is not None else batch["in_hres"].shape[-2]
+    return full_grid_noise(n_grid, dist.get_world_size(model_comm_group), dist.get_rank(model_comm_group))
 
 
 def _predict_step_accepts(inference_model, name: str) -> bool:

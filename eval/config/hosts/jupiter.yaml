@@ -9,7 +9,9 @@
 # and must not be mutated: live training jobs depend on it. It already carries a
 # GPU-capable torch 2.9.0+cu128 on Python 3.12.3 (verified on a booster node
 # 2026-09-04: 4x GH200, 102 GB each, cuda available, finite matmul).
-code_root: /e/data1/jureap-data/ecmwf/users/jdumont/inference/downscaling-tools
+# The clone of main, updated by hand after a merge. Until 1 Jan 2027 this was inference/downscaling-tools, a branch of
+# 4 Sep 2026 that nobody updated: rendered jobs ran that old code.
+code_root: /e/data1/jureap-data/ecmwf/users/jdumont/inference/downscaling-tools-main
 scratch_root: /e/data1/jureap-data/ecmwf/users/jdumont/inference
 perm_root: /e/data1/jureap-data/ecmwf/users/jdumont/inference
 venv: /e/data1/jureap-data/ecmwf/users/jdumont/venvs/.ds
@@ -38,6 +40,7 @@ environment_setup:
     # c286c1a3 on branch 'pristine' with clean working trees, which is what makes
     # a Jupiter result comparable to an AG one. The renderer prepends code_root to
     # PYTHONPATH afterwards, so downscaling-tools still wins for its own packages.
+    # The folder is called rescue-... because it was copied from the ended project gkpdm: it is in use, do not delete.
     PYTHONPATH: /e/data1/jureap-data/ecmwf/users/jdumont/rescue-gkpdm-20270101/project1/pristine/anemoi-core/models/src:/e/data1/jureap-data/ecmwf/users/jdumont/rescue-gkpdm-20270101/project1/pristine/anemoi-core/training/src:/e/data1/jureap-data/ecmwf/users/jdumont/rescue-gkpdm-20270101/project1/pristine/anemoi-core/graphs/src:/e/data1/jureap-data/ecmwf/users/jdumont/rescue-gkpdm-20270101/project1/pristine/anemoi-inference/src
     GRID_DIR: /e/data1/jureap-data/ecmwf/users/jdumont/inference/reference/grids/
     INTER_MAT_DIR: /e/data1/jureap-data/ecmwf/users/jdumont/inference/reference/inter_mat
