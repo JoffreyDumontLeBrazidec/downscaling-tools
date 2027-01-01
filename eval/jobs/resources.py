@@ -129,13 +129,18 @@ def resolve_resources(
     if evaluator and f"evaluate_{evaluator}" in profiles:
         resources.update(profiles[f"evaluate_{evaluator}"])
 
-    # 4. Host QOS fixup (last step)
+    # 4. Host QOS fixup: lanes name the Atos queues, a host without "ng" names its own
     if resources["gpus"] == 0:
         resources["qos"] = scheduler["qos"]
     else:
-        resources["qos"] = "ng"
+        resources["qos"] = scheduler.get("gpu_qos", "ng")
 
     if stage == "predict":
         _apply_predict_time_floor(lane_config, resources)
+
+    # 5. The site's wall limit wins over every lane time and over the floor above
+    max_time = scheduler.get("max_time")
+    if max_time and _time_to_seconds(str(resources["time"])) > _time_to_seconds(max_time):
+        resources["time"] = max_time
 
     return resources

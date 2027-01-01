@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
+
+import eval.config.loader as loader
 from eval.config.loader import load_host, load_lane
 from eval.jobs.resources import resolve_resources
 
@@ -123,3 +128,13 @@ def test_scoreboard_stage_stays_short():
     resources = resolve_resources({}, host_config, stage="scoreboard")
 
     assert resources["time"] == "04:00:00"
+
+
+@pytest.mark.parametrize("lane", sorted(p.stem for p in (Path(loader.__file__).parent / "lanes").glob("o*.yaml")))
+@pytest.mark.parametrize("stage", ["predict", "evaluate"])
+def test_jupiter_jobs_ask_for_a_queue_and_time_jupiter_has(lane, stage):
+    """1 Jan 2027: the rendered predict job asked for qos ng and 48 h; Jupiter has neither."""
+    resources = resolve_resources(load_lane(lane), load_host("jupiter"), stage=stage)
+
+    assert resources["qos"] == "normal"
+    assert int(resources["time"].split(":")[0]) <= 12
