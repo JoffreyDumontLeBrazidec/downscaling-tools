@@ -34,12 +34,15 @@ Reproducibility contract. Seeding happens ONCE per process, in
 pass, with `seed_draw(base, date, lead, member)`: the seed is a hash of the four
 integers, so a member's noise no longer depends on which other dates, steps or
 members ran before it in the same process, and two arms that share the base get
-the same noise draw for draw (common random numbers). The per-process seed still
+the same noise draw for draw (common random numbers). That seed is the same on every
+rank; `manual_inference/prediction/sharded_noise.py` turns it into one noise field for
+the whole grid, of which each rank keeps its part. The per-process seed still
 governs everything else (dataloader order, dropout-free model init). Two runs therefore reproduce each other only when ALL of the following
 match:
 
   * the base seed (`ANEMOI_BASE_SEED`);
-  * the rank count, because shard boundaries set the per-shard noise shape;
+  * the rank count, for draws without a seed of their own (a seeded draw uses one
+    noise field for the whole grid, whatever the rank count);
   * the ordering AND count of dates, steps and members, because the generator is
     consumed in sequence -- predicting a subset does NOT reproduce those same
     members inside a fuller run.

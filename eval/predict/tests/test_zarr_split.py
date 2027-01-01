@@ -214,6 +214,7 @@ def test_zarr_split_route_writes_valid_files(monkeypatch, tmp_path):
             # rule 31: one seed per (base, date, lead, member)
             expected = [derive_draw_seed(1234, int(date), 24, m) for m in (1, 2)]
             assert ds.attrs["seeds"] == ",".join(str(s) for s in expected)
+            assert (ds.attrs["noise_field"], ds.attrs["gpus_per_model"]) == ("full_grid", 1)
             assert int(ds.attrs["seed_base"]) == 1234
             # two members, same row, different noise
             yp = ds["y_pred"].values[0]

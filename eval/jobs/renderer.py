@@ -132,6 +132,8 @@ def _environment_block(
 
     # cd to code root
     lines.append(f"cd {code_root}")
+    # which code runs here: code_root is a clone that can lag behind the one that rendered this job
+    lines.append("echo \"code: $PWD $(git log -1 --format='%h %cs %s' || true)\"")
 
     return "\n".join(lines)
 

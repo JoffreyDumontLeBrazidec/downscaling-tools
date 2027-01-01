@@ -124,6 +124,10 @@ def write_predictions_file(
             dataset.attrs["seed_rule"] = "per_draw"
             dataset.attrs["seed_base"] = int(ensemble.seed_base if ensemble.seed_base is not None else -1)
             dataset.attrs["seed_formula"] = SEED_FORMULA
+            # Files of 2 Nov 2026 to 1 Jan 2027 lack these two: with several GPUs per model their noise repeats on
+            # every part of the grid (manual_inference/prediction/sharded_noise.py), same seeds or not.
+            dataset.attrs["noise_field"] = "full_grid"
+            dataset.attrs["gpus_per_model"] = int(config.num_gpus_per_model)
         errors = validate_predictions_dataset(dataset)
         if errors:
             raise ValueError("Invalid predictions dataset before write: " + "; ".join(errors))

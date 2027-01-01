@@ -160,8 +160,8 @@ def cmd_predict(args: argparse.Namespace, lane_config: dict, host_config: dict, 
 
     # Wrap in srun for multi-GPU model parallelism. Requires an outer sbatch
     # allocation; falls back to single-process when not in SLURM.
-    # No --gpus-per-task: each rank needs all node GPUs visible so the model
-    # loader can do torch.cuda.set_device(cuda:<local_rank>) without binding.
+    # No --gpus-per-task: a rank takes cuda:<local_rank> when it sees all GPUs of
+    # the node, and cuda:0 when Slurm shows it only its own.
     #
     # C8(ii): cmd_predict is the single owner of the predict srun. If we are
     # already inside an srun step (SLURM_STEP_ID set) — e.g. the rendered sbatch
