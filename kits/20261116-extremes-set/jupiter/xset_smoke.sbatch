@@ -5,7 +5,7 @@
 # Writes XOUT/smoke/MODEL_<MODEL>_PASS and XOUT/smoke/<ROW>/XSET_SMOKE_PASS. The row used can be any export of the model.
 # Usage: sbatch --job-name=xsmoke_<MODEL> xset_smoke.sbatch <ROW> [yyyymmdd:lead]
 #SBATCH --job-name=xsmoke
-#SBATCH --account=gkpdm
+#SBATCH --account=e-sta-destine
 #SBATCH --partition=booster
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4

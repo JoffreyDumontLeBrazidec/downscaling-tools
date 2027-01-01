@@ -3,7 +3,7 @@
 # batch) must reproduce the 4 Nov member read bit for bit: GL512 237k EMA-2000, 20230101 +24 h, members 1-2, E2 box, against
 # outputs/ens_member_gl512_20261104/pred/GL512_237e2_m_L024/predictions_20230101_step024.nc. Writes test/GL512_237k/XSET_TEST_PASS.
 #SBATCH --job-name=xset_test
-#SBATCH --account=gkpdm
+#SBATCH --account=e-sta-destine
 #SBATCH --partition=booster
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4

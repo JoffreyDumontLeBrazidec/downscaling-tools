@@ -19,7 +19,7 @@ scheduler:
   # Atos infers the partition from the QOS; Julich does not, and also requires
   # an account. Rendered verbatim by eval/jobs/renderer.py.
   extra_directives:
-    - "--account=gkpdm"
+    - "--account=e-sta-destine"
     - "--partition=booster"
   default_time: "04:00:00"
   default_mem: 64G
@@ -38,7 +38,7 @@ environment_setup:
     # c286c1a3 on branch 'pristine' with clean working trees, which is what makes
     # a Jupiter result comparable to an AG one. The renderer prepends code_root to
     # PYTHONPATH afterwards, so downscaling-tools still wins for its own packages.
-    PYTHONPATH: /e/project1/gkpdm/dumontlebrazidec1/pristine/anemoi-core/models/src:/e/project1/gkpdm/dumontlebrazidec1/pristine/anemoi-core/training/src:/e/project1/gkpdm/dumontlebrazidec1/pristine/anemoi-core/graphs/src:/e/project1/gkpdm/dumontlebrazidec1/pristine/anemoi-inference/src
+    PYTHONPATH: /e/data1/jureap-data/ecmwf/users/jdumont/rescue-gkpdm-20270101/project1/pristine/anemoi-core/models/src:/e/data1/jureap-data/ecmwf/users/jdumont/rescue-gkpdm-20270101/project1/pristine/anemoi-core/training/src:/e/data1/jureap-data/ecmwf/users/jdumont/rescue-gkpdm-20270101/project1/pristine/anemoi-core/graphs/src:/e/data1/jureap-data/ecmwf/users/jdumont/rescue-gkpdm-20270101/project1/pristine/anemoi-inference/src
     GRID_DIR: /e/data1/jureap-data/ecmwf/users/jdumont/inference/reference/grids/
     INTER_MAT_DIR: /e/data1/jureap-data/ecmwf/users/jdumont/inference/reference/inter_mat
     RESIDUAL_STATISTICS_DIR: /e/data1/jureap-data/ecmwf/users/jdumont/inference/reference/residuals_statistics/
